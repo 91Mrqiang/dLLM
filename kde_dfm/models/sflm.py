@@ -460,12 +460,15 @@ class SFLMMDLMAdapter:
                     logits = self.model(x)
                     logits_with_noise = _add_gumbel_noise(logits, temperature=temperature)
                     x0 = torch.argmax(logits_with_noise, dim=-1)
+                    del logits_with_noise
 
                     if remasking == "low_confidence":
                         probs = F.softmax(logits.to(torch.float32), dim=-1)
                         x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
+                        del probs
                     else:
                         x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
+                    del logits
 
                     x0_p[:, block_end:] = -float("inf")
                     x0 = torch.where(mask_index, x0, x)
@@ -547,12 +550,15 @@ class SFLMMDLMAdapter:
                     logits = self.model(x)
                     logits_with_noise = _add_gumbel_noise(logits, temperature=temperature)
                     x0 = torch.argmax(logits_with_noise, dim=-1)
+                    del logits_with_noise
 
                     if remasking == "low_confidence":
                         probs = F.softmax(logits.to(torch.float32), dim=-1)
                         x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
+                        del probs
                     else:
                         x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
+                    del logits
 
                     x0_p[:, block_end:] = -float("inf")
                     x0 = torch.where(mask_index, x0, x)

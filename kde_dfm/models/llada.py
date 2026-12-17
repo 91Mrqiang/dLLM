@@ -80,11 +80,12 @@ def _add_gumbel_noise(logits, temperature: float):
 
     if temperature <= 0.0:
         return logits
-    # Numerically stable float32 Gumbel-Max: argmax(logits / T - log(Exp(1)))
-    # Avoids float64 memory spikes & 1/64 FP64 throughput penalty on consumer GPUs.
-    scaled = logits.to(torch.float32) / float(temperature)
-    gumbel = -torch.empty_like(scaled).exponential_().clamp_min(1e-12).log()
-    return scaled + gumbel
+    # In-place float32 Gumbel-Max: argmax(logits / T - log(Exp(1)))
+    # Allocates only ONE [B, L, V] float32 buffer instead of 5-6 out-of-place copies.
+    noise = torch.empty(logits.shape, dtype=torch.float32, device=logits.device)
+    noise.exponential_().clamp_min_(1e-12).log_().neg_()
+    noise.add_(logits, alpha=1.0 / float(temperature))
+    return noise
 
 
 def _get_num_transfer_tokens(mask_index, steps: int):

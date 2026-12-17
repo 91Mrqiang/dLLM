@@ -25,6 +25,7 @@ ROUND="${ROUND:-2}"
 export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 BASE_CKPT="${BASE_CKPT:-checkpoints/base/sflm/tinygsm/mdlm.ckpt}"
 TRAIN_CONFIG="${TRAIN_CONFIG:-configs/train/flow_grpo_sflm.yaml}"
