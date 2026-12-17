@@ -69,20 +69,6 @@ run_eval_baseline() {
     2>&1 | tee "${log_file}"
 }
 
-run_eval_baseline_quick() {
-  check_assets
-  local log_file="${LOG_DIR}/eval_baseline_quick_${TIMESTAMP}.log"
-  echo "=== [eval-baseline-quick] 4xA30 S-FLM Quick Eval (50/task) -> ${EVAL_BASE_QUICK_OUT} ==="
-  torchrun --nproc_per_node="${NPROC}" --master_port="${MASTER_PORT}" \
-    -m kde_dfm.eval.evaluate \
-    --config "${EVAL_CONFIG}" \
-    --checkpoint "${BASE_CKPT}" \
-    --samples-per-task 50 \
-    --pass-at-k-prompts 10 \
-    --output-dir "${EVAL_BASE_QUICK_OUT}" \
-    2>&1 | tee "${log_file}"
-}
-
 run_train() {
   check_assets
   local log_file="${LOG_DIR}/train_flow_grpo_${TIMESTAMP}.log"
@@ -121,9 +107,6 @@ case "${STAGE}" in
     ;;
   eval-baseline)
     run_eval_baseline
-    ;;
-  eval-baseline-quick)
-    run_eval_baseline_quick
     ;;
   train)
     run_train
