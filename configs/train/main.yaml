@@ -1,0 +1,71 @@
+seed: 42
+run_name: kde_ce_main
+
+model:
+  family: llada
+  name_or_path: GSAI-ML/LLaDA-8B-Instruct
+  quantization: nf4
+  lora:
+    r: 128
+    alpha: 64
+    dropout: 0.05
+
+mixture:
+  version: mixture_v1.0
+  tasks:
+    - name: gsm8k
+      train_pool: 7473
+      samples_per_round: 100
+      eval_size: 1319
+      max_new_tokens: 256
+    - name: math500
+      train_pool: 500
+      samples_per_round: 100
+      eval_size: 500
+      max_new_tokens: 256
+    - name: countdown
+      train_pool: synthetic
+      samples_per_round: 100
+      eval_size: 500
+      max_new_tokens: 512
+    - name: sudoku
+      train_pool: synthetic
+      samples_per_round: 100
+      eval_size: 500
+      max_new_tokens: 512
+
+rollouts:
+  group_size: 8
+  denoising_steps: 128
+  block_length: 32
+  temperature: 1.0
+  remasking: low_confidence
+  state_source: shared_mask
+
+objective:
+  variant: kde_ce
+  kernel: hamming
+  bandwidth: 0.3
+  beta: 1.0
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  label_smoothing_epsilon: 0.01
+  normalization: masked
+  lambda_kl: 0.0
+
+training:
+  rounds: 3
+  epochs_per_round: 2
+  learning_rate: 1.0e-5
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 8
+  distributed: ddp
+  num_devices: 2
+
+evaluation:
+  split: dev
+  size: 200
+  denoising_steps: 256
+  block_length: 32
+  temperature: 0.0
+  remasking: low_confidence

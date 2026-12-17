@@ -1,0 +1,13 @@
+{
+  "repo_id": "jdeschena/s-flm",
+  "revision": "3ec8edc326c698b4f915dbfa42f0ef5c8b8815f9",
+  "remote_file": "tinygsm/mdlm.ckpt",
+  "local_file": "tinygsm/mdlm.ckpt",
+  "bytes": 2688828376,
+  "sha256": "251b4c935424622c13d75712cfefef0cae6829ad7bab6b712e009fc372bf1583",
+  "tokenizer": "HuggingFaceTB/SmolLM-135M",
+  "verified_on": "2026-12-10",
+  "parameter_count": 167930402,
+  "parameter_count_billion": 0.167930402,
+  "parameter_count_source": "state_dict tensor numel"
+}

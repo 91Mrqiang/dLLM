@@ -1,0 +1,2013 @@
+{
+  "version": "mixture_v1.0",
+  "seed": 42,
+  "round_index": 0,
+  "samples_per_task": {
+    "gsm8k": 100,
+    "math500": 100,
+    "countdown": 100,
+    "sudoku": 100
+  },
+  "items": [
+    {
+      "task": "gsm8k",
+      "source_index": 2250,
+      "payload": "gsm8k_train_02250"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3736,
+      "payload": "gsm8k_train_03736"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2446,
+      "payload": "gsm8k_train_02446"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1635,
+      "payload": "gsm8k_train_01635"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3649,
+      "payload": "gsm8k_train_03649"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2665,
+      "payload": "gsm8k_train_02665"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 754,
+      "payload": "gsm8k_train_00754"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 852,
+      "payload": "gsm8k_train_00852"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 764,
+      "payload": "gsm8k_train_00764"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4806,
+      "payload": "gsm8k_train_04806"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5645,
+      "payload": "gsm8k_train_05645"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1924,
+      "payload": "gsm8k_train_01924"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2138,
+      "payload": "gsm8k_train_02138"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3699,
+      "payload": "gsm8k_train_03699"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1840,
+      "payload": "gsm8k_train_01840"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2126,
+      "payload": "gsm8k_train_02126"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6969,
+      "payload": "gsm8k_train_06969"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1028,
+      "payload": "gsm8k_train_01028"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 793,
+      "payload": "gsm8k_train_00793"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3594,
+      "payload": "gsm8k_train_03594"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2273,
+      "payload": "gsm8k_train_02273"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5497,
+      "payload": "gsm8k_train_05497"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 955,
+      "payload": "gsm8k_train_00955"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4481,
+      "payload": "gsm8k_train_04481"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2317,
+      "payload": "gsm8k_train_02317"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5726,
+      "payload": "gsm8k_train_05726"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2681,
+      "payload": "gsm8k_train_02681"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6349,
+      "payload": "gsm8k_train_06349"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4054,
+      "payload": "gsm8k_train_04054"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1688,
+      "payload": "gsm8k_train_01688"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4552,
+      "payload": "gsm8k_train_04552"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2153,
+      "payload": "gsm8k_train_02153"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2000,
+      "payload": "gsm8k_train_02000"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 774,
+      "payload": "gsm8k_train_00774"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5811,
+      "payload": "gsm8k_train_05811"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2602,
+      "payload": "gsm8k_train_02602"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4438,
+      "payload": "gsm8k_train_04438"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5248,
+      "payload": "gsm8k_train_05248"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5226,
+      "payload": "gsm8k_train_05226"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5570,
+      "payload": "gsm8k_train_05570"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6687,
+      "payload": "gsm8k_train_06687"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1698,
+      "payload": "gsm8k_train_01698"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5028,
+      "payload": "gsm8k_train_05028"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 129,
+      "payload": "gsm8k_train_00129"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4341,
+      "payload": "gsm8k_train_04341"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3486,
+      "payload": "gsm8k_train_03486"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2611,
+      "payload": "gsm8k_train_02611"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 7149,
+      "payload": "gsm8k_train_07149"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5870,
+      "payload": "gsm8k_train_05870"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6390,
+      "payload": "gsm8k_train_06390"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5339,
+      "payload": "gsm8k_train_05339"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2620,
+      "payload": "gsm8k_train_02620"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2542,
+      "payload": "gsm8k_train_02542"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6495,
+      "payload": "gsm8k_train_06495"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5278,
+      "payload": "gsm8k_train_05278"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1786,
+      "payload": "gsm8k_train_01786"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1633,
+      "payload": "gsm8k_train_01633"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5483,
+      "payload": "gsm8k_train_05483"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5820,
+      "payload": "gsm8k_train_05820"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3228,
+      "payload": "gsm8k_train_03228"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3523,
+      "payload": "gsm8k_train_03523"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1611,
+      "payload": "gsm8k_train_01611"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3622,
+      "payload": "gsm8k_train_03622"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3231,
+      "payload": "gsm8k_train_03231"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6260,
+      "payload": "gsm8k_train_06260"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 861,
+      "payload": "gsm8k_train_00861"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3928,
+      "payload": "gsm8k_train_03928"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2432,
+      "payload": "gsm8k_train_02432"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1776,
+      "payload": "gsm8k_train_01776"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 7417,
+      "payload": "gsm8k_train_07417"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6428,
+      "payload": "gsm8k_train_06428"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 7392,
+      "payload": "gsm8k_train_07392"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5069,
+      "payload": "gsm8k_train_05069"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4317,
+      "payload": "gsm8k_train_04317"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2427,
+      "payload": "gsm8k_train_02427"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3773,
+      "payload": "gsm8k_train_03773"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6330,
+      "payload": "gsm8k_train_06330"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1417,
+      "payload": "gsm8k_train_01417"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3350,
+      "payload": "gsm8k_train_03350"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1472,
+      "payload": "gsm8k_train_01472"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5071,
+      "payload": "gsm8k_train_05071"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1649,
+      "payload": "gsm8k_train_01649"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6122,
+      "payload": "gsm8k_train_06122"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 359,
+      "payload": "gsm8k_train_00359"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2456,
+      "payload": "gsm8k_train_02456"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2239,
+      "payload": "gsm8k_train_02239"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2979,
+      "payload": "gsm8k_train_02979"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4895,
+      "payload": "gsm8k_train_04895"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1587,
+      "payload": "gsm8k_train_01587"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 7051,
+      "payload": "gsm8k_train_07051"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 2078,
+      "payload": "gsm8k_train_02078"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 1238,
+      "payload": "gsm8k_train_01238"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 3335,
+      "payload": "gsm8k_train_03335"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 843,
+      "payload": "gsm8k_train_00843"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4705,
+      "payload": "gsm8k_train_04705"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5949,
+      "payload": "gsm8k_train_05949"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5804,
+      "payload": "gsm8k_train_05804"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 5025,
+      "payload": "gsm8k_train_05025"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 6993,
+      "payload": "gsm8k_train_06993"
+    },
+    {
+      "task": "gsm8k",
+      "source_index": 4823,
+      "payload": "gsm8k_train_04823"
+    },
+    {
+      "task": "math500",
+      "source_index": 246,
+      "payload": "math500_0246"
+    },
+    {
+      "task": "math500",
+      "source_index": 26,
+      "payload": "math500_0026"
+    },
+    {
+      "task": "math500",
+      "source_index": 434,
+      "payload": "math500_0434"
+    },
+    {
+      "task": "math500",
+      "source_index": 252,
+      "payload": "math500_0252"
+    },
+    {
+      "task": "math500",
+      "source_index": 305,
+      "payload": "math500_0305"
+    },
+    {
+      "task": "math500",
+      "source_index": 231,
+      "payload": "math500_0231"
+    },
+    {
+      "task": "math500",
+      "source_index": 99,
+      "payload": "math500_0099"
+    },
+    {
+      "task": "math500",
+      "source_index": 125,
+      "payload": "math500_0125"
+    },
+    {
+      "task": "math500",
+      "source_index": 221,
+      "payload": "math500_0221"
+    },
+    {
+      "task": "math500",
+      "source_index": 275,
+      "payload": "math500_0275"
+    },
+    {
+      "task": "math500",
+      "source_index": 381,
+      "payload": "math500_0381"
+    },
+    {
+      "task": "math500",
+      "source_index": 383,
+      "payload": "math500_0383"
+    },
+    {
+      "task": "math500",
+      "source_index": 433,
+      "payload": "math500_0433"
+    },
+    {
+      "task": "math500",
+      "source_index": 319,
+      "payload": "math500_0319"
+    },
+    {
+      "task": "math500",
+      "source_index": 270,
+      "payload": "math500_0270"
+    },
+    {
+      "task": "math500",
+      "source_index": 335,
+      "payload": "math500_0335"
+    },
+    {
+      "task": "math500",
+      "source_index": 370,
+      "payload": "math500_0370"
+    },
+    {
+      "task": "math500",
+      "source_index": 438,
+      "payload": "math500_0438"
+    },
+    {
+      "task": "math500",
+      "source_index": 241,
+      "payload": "math500_0241"
+    },
+    {
+      "task": "math500",
+      "source_index": 203,
+      "payload": "math500_0203"
+    },
+    {
+      "task": "math500",
+      "source_index": 487,
+      "payload": "math500_0487"
+    },
+    {
+      "task": "math500",
+      "source_index": 280,
+      "payload": "math500_0280"
+    },
+    {
+      "task": "math500",
+      "source_index": 315,
+      "payload": "math500_0315"
+    },
+    {
+      "task": "math500",
+      "source_index": 150,
+      "payload": "math500_0150"
+    },
+    {
+      "task": "math500",
+      "source_index": 347,
+      "payload": "math500_0347"
+    },
+    {
+      "task": "math500",
+      "source_index": 24,
+      "payload": "math500_0024"
+    },
+    {
+      "task": "math500",
+      "source_index": 425,
+      "payload": "math500_0425"
+    },
+    {
+      "task": "math500",
+      "source_index": 480,
+      "payload": "math500_0480"
+    },
+    {
+      "task": "math500",
+      "source_index": 388,
+      "payload": "math500_0388"
+    },
+    {
+      "task": "math500",
+      "source_index": 21,
+      "payload": "math500_0021"
+    },
+    {
+      "task": "math500",
+      "source_index": 144,
+      "payload": "math500_0144"
+    },
+    {
+      "task": "math500",
+      "source_index": 401,
+      "payload": "math500_0401"
+    },
+    {
+      "task": "math500",
+      "source_index": 159,
+      "payload": "math500_0159"
+    },
+    {
+      "task": "math500",
+      "source_index": 378,
+      "payload": "math500_0378"
+    },
+    {
+      "task": "math500",
+      "source_index": 494,
+      "payload": "math500_0494"
+    },
+    {
+      "task": "math500",
+      "source_index": 353,
+      "payload": "math500_0353"
+    },
+    {
+      "task": "math500",
+      "source_index": 356,
+      "payload": "math500_0356"
+    },
+    {
+      "task": "math500",
+      "source_index": 186,
+      "payload": "math500_0186"
+    },
+    {
+      "task": "math500",
+      "source_index": 190,
+      "payload": "math500_0190"
+    },
+    {
+      "task": "math500",
+      "source_index": 129,
+      "payload": "math500_0129"
+    },
+    {
+      "task": "math500",
+      "source_index": 166,
+      "payload": "math500_0166"
+    },
+    {
+      "task": "math500",
+      "source_index": 303,
+      "payload": "math500_0303"
+    },
+    {
+      "task": "math500",
+      "source_index": 306,
+      "payload": "math500_0306"
+    },
+    {
+      "task": "math500",
+      "source_index": 323,
+      "payload": "math500_0323"
+    },
+    {
+      "task": "math500",
+      "source_index": 218,
+      "payload": "math500_0218"
+    },
+    {
+      "task": "math500",
+      "source_index": 42,
+      "payload": "math500_0042"
+    },
+    {
+      "task": "math500",
+      "source_index": 354,
+      "payload": "math500_0354"
+    },
+    {
+      "task": "math500",
+      "source_index": 313,
+      "payload": "math500_0313"
+    },
+    {
+      "task": "math500",
+      "source_index": 477,
+      "payload": "math500_0477"
+    },
+    {
+      "task": "math500",
+      "source_index": 249,
+      "payload": "math500_0249"
+    },
+    {
+      "task": "math500",
+      "source_index": 192,
+      "payload": "math500_0192"
+    },
+    {
+      "task": "math500",
+      "source_index": 195,
+      "payload": "math500_0195"
+    },
+    {
+      "task": "math500",
+      "source_index": 349,
+      "payload": "math500_0349"
+    },
+    {
+      "task": "math500",
+      "source_index": 310,
+      "payload": "math500_0310"
+    },
+    {
+      "task": "math500",
+      "source_index": 114,
+      "payload": "math500_0114"
+    },
+    {
+      "task": "math500",
+      "source_index": 176,
+      "payload": "math500_0176"
+    },
+    {
+      "task": "math500",
+      "source_index": 352,
+      "payload": "math500_0352"
+    },
+    {
+      "task": "math500",
+      "source_index": 499,
+      "payload": "math500_0499"
+    },
+    {
+      "task": "math500",
+      "source_index": 206,
+      "payload": "math500_0206"
+    },
+    {
+      "task": "math500",
+      "source_index": 300,
+      "payload": "math500_0300"
+    },
+    {
+      "task": "math500",
+      "source_index": 256,
+      "payload": "math500_0256"
+    },
+    {
+      "task": "math500",
+      "source_index": 149,
+      "payload": "math500_0149"
+    },
+    {
+      "task": "math500",
+      "source_index": 89,
+      "payload": "math500_0089"
+    },
+    {
+      "task": "math500",
+      "source_index": 38,
+      "payload": "math500_0038"
+    },
+    {
+      "task": "math500",
+      "source_index": 291,
+      "payload": "math500_0291"
+    },
+    {
+      "task": "math500",
+      "source_index": 243,
+      "payload": "math500_0243"
+    },
+    {
+      "task": "math500",
+      "source_index": 400,
+      "payload": "math500_0400"
+    },
+    {
+      "task": "math500",
+      "source_index": 295,
+      "payload": "math500_0295"
+    },
+    {
+      "task": "math500",
+      "source_index": 299,
+      "payload": "math500_0299"
+    },
+    {
+      "task": "math500",
+      "source_index": 279,
+      "payload": "math500_0279"
+    },
+    {
+      "task": "math500",
+      "source_index": 104,
+      "payload": "math500_0104"
+    },
+    {
+      "task": "math500",
+      "source_index": 56,
+      "payload": "math500_0056"
+    },
+    {
+      "task": "math500",
+      "source_index": 482,
+      "payload": "math500_0482"
+    },
+    {
+      "task": "math500",
+      "source_index": 278,
+      "payload": "math500_0278"
+    },
+    {
+      "task": "math500",
+      "source_index": 25,
+      "payload": "math500_0025"
+    },
+    {
+      "task": "math500",
+      "source_index": 85,
+      "payload": "math500_0085"
+    },
+    {
+      "task": "math500",
+      "source_index": 156,
+      "payload": "math500_0156"
+    },
+    {
+      "task": "math500",
+      "source_index": 476,
+      "payload": "math500_0476"
+    },
+    {
+      "task": "math500",
+      "source_index": 442,
+      "payload": "math500_0442"
+    },
+    {
+      "task": "math500",
+      "source_index": 325,
+      "payload": "math500_0325"
+    },
+    {
+      "task": "math500",
+      "source_index": 121,
+      "payload": "math500_0121"
+    },
+    {
+      "task": "math500",
+      "source_index": 57,
+      "payload": "math500_0057"
+    },
+    {
+      "task": "math500",
+      "source_index": 173,
+      "payload": "math500_0173"
+    },
+    {
+      "task": "math500",
+      "source_index": 250,
+      "payload": "math500_0250"
+    },
+    {
+      "task": "math500",
+      "source_index": 201,
+      "payload": "math500_0201"
+    },
+    {
+      "task": "math500",
+      "source_index": 50,
+      "payload": "math500_0050"
+    },
+    {
+      "task": "math500",
+      "source_index": 364,
+      "payload": "math500_0364"
+    },
+    {
+      "task": "math500",
+      "source_index": 170,
+      "payload": "math500_0170"
+    },
+    {
+      "task": "math500",
+      "source_index": 245,
+      "payload": "math500_0245"
+    },
+    {
+      "task": "math500",
+      "source_index": 281,
+      "payload": "math500_0281"
+    },
+    {
+      "task": "math500",
+      "source_index": 63,
+      "payload": "math500_0063"
+    },
+    {
+      "task": "math500",
+      "source_index": 71,
+      "payload": "math500_0071"
+    },
+    {
+      "task": "math500",
+      "source_index": 427,
+      "payload": "math500_0427"
+    },
+    {
+      "task": "math500",
+      "source_index": 492,
+      "payload": "math500_0492"
+    },
+    {
+      "task": "math500",
+      "source_index": 69,
+      "payload": "math500_0069"
+    },
+    {
+      "task": "math500",
+      "source_index": 338,
+      "payload": "math500_0338"
+    },
+    {
+      "task": "math500",
+      "source_index": 240,
+      "payload": "math500_0240"
+    },
+    {
+      "task": "math500",
+      "source_index": 373,
+      "payload": "math500_0373"
+    },
+    {
+      "task": "math500",
+      "source_index": 64,
+      "payload": "math500_0064"
+    },
+    {
+      "task": "math500",
+      "source_index": 339,
+      "payload": "math500_0339"
+    },
+    {
+      "task": "countdown",
+      "source_index": 648,
+      "payload": "countdown_train_00648"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1061,
+      "payload": "countdown_train_01061"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1640,
+      "payload": "countdown_train_01640"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1949,
+      "payload": "countdown_train_01949"
+    },
+    {
+      "task": "countdown",
+      "source_index": 971,
+      "payload": "countdown_train_00971"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1892,
+      "payload": "countdown_train_01892"
+    },
+    {
+      "task": "countdown",
+      "source_index": 927,
+      "payload": "countdown_train_00927"
+    },
+    {
+      "task": "countdown",
+      "source_index": 543,
+      "payload": "countdown_train_00543"
+    },
+    {
+      "task": "countdown",
+      "source_index": 129,
+      "payload": "countdown_train_00129"
+    },
+    {
+      "task": "countdown",
+      "source_index": 374,
+      "payload": "countdown_train_00374"
+    },
+    {
+      "task": "countdown",
+      "source_index": 315,
+      "payload": "countdown_train_00315"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1048,
+      "payload": "countdown_train_01048"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1775,
+      "payload": "countdown_train_01775"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1726,
+      "payload": "countdown_train_01726"
+    },
+    {
+      "task": "countdown",
+      "source_index": 430,
+      "payload": "countdown_train_00430"
+    },
+    {
+      "task": "countdown",
+      "source_index": 270,
+      "payload": "countdown_train_00270"
+    },
+    {
+      "task": "countdown",
+      "source_index": 919,
+      "payload": "countdown_train_00919"
+    },
+    {
+      "task": "countdown",
+      "source_index": 547,
+      "payload": "countdown_train_00547"
+    },
+    {
+      "task": "countdown",
+      "source_index": 432,
+      "payload": "countdown_train_00432"
+    },
+    {
+      "task": "countdown",
+      "source_index": 667,
+      "payload": "countdown_train_00667"
+    },
+    {
+      "task": "countdown",
+      "source_index": 404,
+      "payload": "countdown_train_00404"
+    },
+    {
+      "task": "countdown",
+      "source_index": 478,
+      "payload": "countdown_train_00478"
+    },
+    {
+      "task": "countdown",
+      "source_index": 686,
+      "payload": "countdown_train_00686"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1745,
+      "payload": "countdown_train_01745"
+    },
+    {
+      "task": "countdown",
+      "source_index": 940,
+      "payload": "countdown_train_00940"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1292,
+      "payload": "countdown_train_01292"
+    },
+    {
+      "task": "countdown",
+      "source_index": 352,
+      "payload": "countdown_train_00352"
+    },
+    {
+      "task": "countdown",
+      "source_index": 306,
+      "payload": "countdown_train_00306"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1910,
+      "payload": "countdown_train_01910"
+    },
+    {
+      "task": "countdown",
+      "source_index": 261,
+      "payload": "countdown_train_00261"
+    },
+    {
+      "task": "countdown",
+      "source_index": 125,
+      "payload": "countdown_train_00125"
+    },
+    {
+      "task": "countdown",
+      "source_index": 709,
+      "payload": "countdown_train_00709"
+    },
+    {
+      "task": "countdown",
+      "source_index": 281,
+      "payload": "countdown_train_00281"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1421,
+      "payload": "countdown_train_01421"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1257,
+      "payload": "countdown_train_01257"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1718,
+      "payload": "countdown_train_01718"
+    },
+    {
+      "task": "countdown",
+      "source_index": 957,
+      "payload": "countdown_train_00957"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1123,
+      "payload": "countdown_train_01123"
+    },
+    {
+      "task": "countdown",
+      "source_index": 694,
+      "payload": "countdown_train_00694"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1097,
+      "payload": "countdown_train_01097"
+    },
+    {
+      "task": "countdown",
+      "source_index": 248,
+      "payload": "countdown_train_00248"
+    },
+    {
+      "task": "countdown",
+      "source_index": 412,
+      "payload": "countdown_train_00412"
+    },
+    {
+      "task": "countdown",
+      "source_index": 414,
+      "payload": "countdown_train_00414"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1835,
+      "payload": "countdown_train_01835"
+    },
+    {
+      "task": "countdown",
+      "source_index": 144,
+      "payload": "countdown_train_00144"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1453,
+      "payload": "countdown_train_01453"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1629,
+      "payload": "countdown_train_01629"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1105,
+      "payload": "countdown_train_01105"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1137,
+      "payload": "countdown_train_01137"
+    },
+    {
+      "task": "countdown",
+      "source_index": 296,
+      "payload": "countdown_train_00296"
+    },
+    {
+      "task": "countdown",
+      "source_index": 665,
+      "payload": "countdown_train_00665"
+    },
+    {
+      "task": "countdown",
+      "source_index": 48,
+      "payload": "countdown_train_00048"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1466,
+      "payload": "countdown_train_01466"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1176,
+      "payload": "countdown_train_01176"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1089,
+      "payload": "countdown_train_01089"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1662,
+      "payload": "countdown_train_01662"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1044,
+      "payload": "countdown_train_01044"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1787,
+      "payload": "countdown_train_01787"
+    },
+    {
+      "task": "countdown",
+      "source_index": 773,
+      "payload": "countdown_train_00773"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1846,
+      "payload": "countdown_train_01846"
+    },
+    {
+      "task": "countdown",
+      "source_index": 710,
+      "payload": "countdown_train_00710"
+    },
+    {
+      "task": "countdown",
+      "source_index": 238,
+      "payload": "countdown_train_00238"
+    },
+    {
+      "task": "countdown",
+      "source_index": 698,
+      "payload": "countdown_train_00698"
+    },
+    {
+      "task": "countdown",
+      "source_index": 479,
+      "payload": "countdown_train_00479"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1520,
+      "payload": "countdown_train_01520"
+    },
+    {
+      "task": "countdown",
+      "source_index": 433,
+      "payload": "countdown_train_00433"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1334,
+      "payload": "countdown_train_01334"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1358,
+      "payload": "countdown_train_01358"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1620,
+      "payload": "countdown_train_01620"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1981,
+      "payload": "countdown_train_01981"
+    },
+    {
+      "task": "countdown",
+      "source_index": 882,
+      "payload": "countdown_train_00882"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1679,
+      "payload": "countdown_train_01679"
+    },
+    {
+      "task": "countdown",
+      "source_index": 486,
+      "payload": "countdown_train_00486"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1899,
+      "payload": "countdown_train_01899"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1404,
+      "payload": "countdown_train_01404"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1907,
+      "payload": "countdown_train_01907"
+    },
+    {
+      "task": "countdown",
+      "source_index": 279,
+      "payload": "countdown_train_00279"
+    },
+    {
+      "task": "countdown",
+      "source_index": 300,
+      "payload": "countdown_train_00300"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1552,
+      "payload": "countdown_train_01552"
+    },
+    {
+      "task": "countdown",
+      "source_index": 651,
+      "payload": "countdown_train_00651"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1738,
+      "payload": "countdown_train_01738"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1673,
+      "payload": "countdown_train_01673"
+    },
+    {
+      "task": "countdown",
+      "source_index": 621,
+      "payload": "countdown_train_00621"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1771,
+      "payload": "countdown_train_01771"
+    },
+    {
+      "task": "countdown",
+      "source_index": 427,
+      "payload": "countdown_train_00427"
+    },
+    {
+      "task": "countdown",
+      "source_index": 985,
+      "payload": "countdown_train_00985"
+    },
+    {
+      "task": "countdown",
+      "source_index": 310,
+      "payload": "countdown_train_00310"
+    },
+    {
+      "task": "countdown",
+      "source_index": 233,
+      "payload": "countdown_train_00233"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1040,
+      "payload": "countdown_train_01040"
+    },
+    {
+      "task": "countdown",
+      "source_index": 26,
+      "payload": "countdown_train_00026"
+    },
+    {
+      "task": "countdown",
+      "source_index": 652,
+      "payload": "countdown_train_00652"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1230,
+      "payload": "countdown_train_01230"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1714,
+      "payload": "countdown_train_01714"
+    },
+    {
+      "task": "countdown",
+      "source_index": 864,
+      "payload": "countdown_train_00864"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1283,
+      "payload": "countdown_train_01283"
+    },
+    {
+      "task": "countdown",
+      "source_index": 436,
+      "payload": "countdown_train_00436"
+    },
+    {
+      "task": "countdown",
+      "source_index": 524,
+      "payload": "countdown_train_00524"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1767,
+      "payload": "countdown_train_01767"
+    },
+    {
+      "task": "countdown",
+      "source_index": 832,
+      "payload": "countdown_train_00832"
+    },
+    {
+      "task": "countdown",
+      "source_index": 1446,
+      "payload": "countdown_train_01446"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 86,
+      "payload": "sudoku_train_00086"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1845,
+      "payload": "sudoku_train_01845"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 874,
+      "payload": "sudoku_train_00874"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1435,
+      "payload": "sudoku_train_01435"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 912,
+      "payload": "sudoku_train_00912"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1004,
+      "payload": "sudoku_train_01004"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1709,
+      "payload": "sudoku_train_01709"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 641,
+      "payload": "sudoku_train_00641"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1791,
+      "payload": "sudoku_train_01791"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 183,
+      "payload": "sudoku_train_00183"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1361,
+      "payload": "sudoku_train_01361"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 167,
+      "payload": "sudoku_train_00167"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 607,
+      "payload": "sudoku_train_00607"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 756,
+      "payload": "sudoku_train_00756"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1409,
+      "payload": "sudoku_train_01409"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 712,
+      "payload": "sudoku_train_00712"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1671,
+      "payload": "sudoku_train_01671"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1381,
+      "payload": "sudoku_train_01381"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1449,
+      "payload": "sudoku_train_01449"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1386,
+      "payload": "sudoku_train_01386"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1342,
+      "payload": "sudoku_train_01342"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 558,
+      "payload": "sudoku_train_00558"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 303,
+      "payload": "sudoku_train_00303"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 413,
+      "payload": "sudoku_train_00413"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 645,
+      "payload": "sudoku_train_00645"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 957,
+      "payload": "sudoku_train_00957"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 406,
+      "payload": "sudoku_train_00406"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 489,
+      "payload": "sudoku_train_00489"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1768,
+      "payload": "sudoku_train_01768"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1417,
+      "payload": "sudoku_train_01417"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1958,
+      "payload": "sudoku_train_01958"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1226,
+      "payload": "sudoku_train_01226"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 516,
+      "payload": "sudoku_train_00516"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1663,
+      "payload": "sudoku_train_01663"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 596,
+      "payload": "sudoku_train_00596"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 268,
+      "payload": "sudoku_train_00268"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1218,
+      "payload": "sudoku_train_01218"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1866,
+      "payload": "sudoku_train_01866"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 586,
+      "payload": "sudoku_train_00586"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1445,
+      "payload": "sudoku_train_01445"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1061,
+      "payload": "sudoku_train_01061"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 2,
+      "payload": "sudoku_train_00002"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 72,
+      "payload": "sudoku_train_00072"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1844,
+      "payload": "sudoku_train_01844"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1109,
+      "payload": "sudoku_train_01109"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 122,
+      "payload": "sudoku_train_00122"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1840,
+      "payload": "sudoku_train_01840"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 42,
+      "payload": "sudoku_train_00042"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 508,
+      "payload": "sudoku_train_00508"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 176,
+      "payload": "sudoku_train_00176"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1565,
+      "payload": "sudoku_train_01565"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1196,
+      "payload": "sudoku_train_01196"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 625,
+      "payload": "sudoku_train_00625"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 145,
+      "payload": "sudoku_train_00145"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1896,
+      "payload": "sudoku_train_01896"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 479,
+      "payload": "sudoku_train_00479"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1829,
+      "payload": "sudoku_train_01829"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1926,
+      "payload": "sudoku_train_01926"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1225,
+      "payload": "sudoku_train_01225"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 227,
+      "payload": "sudoku_train_00227"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 423,
+      "payload": "sudoku_train_00423"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 542,
+      "payload": "sudoku_train_00542"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1317,
+      "payload": "sudoku_train_01317"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 533,
+      "payload": "sudoku_train_00533"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 783,
+      "payload": "sudoku_train_00783"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 211,
+      "payload": "sudoku_train_00211"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1558,
+      "payload": "sudoku_train_01558"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 147,
+      "payload": "sudoku_train_00147"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1339,
+      "payload": "sudoku_train_01339"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 906,
+      "payload": "sudoku_train_00906"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1712,
+      "payload": "sudoku_train_01712"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1362,
+      "payload": "sudoku_train_01362"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1979,
+      "payload": "sudoku_train_01979"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1830,
+      "payload": "sudoku_train_01830"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 29,
+      "payload": "sudoku_train_00029"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1403,
+      "payload": "sudoku_train_01403"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 819,
+      "payload": "sudoku_train_00819"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1513,
+      "payload": "sudoku_train_01513"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 310,
+      "payload": "sudoku_train_00310"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1972,
+      "payload": "sudoku_train_01972"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1626,
+      "payload": "sudoku_train_01626"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1137,
+      "payload": "sudoku_train_01137"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 659,
+      "payload": "sudoku_train_00659"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1300,
+      "payload": "sudoku_train_01300"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1997,
+      "payload": "sudoku_train_01997"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1080,
+      "payload": "sudoku_train_01080"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 280,
+      "payload": "sudoku_train_00280"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 485,
+      "payload": "sudoku_train_00485"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1850,
+      "payload": "sudoku_train_01850"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1682,
+      "payload": "sudoku_train_01682"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 633,
+      "payload": "sudoku_train_00633"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1414,
+      "payload": "sudoku_train_01414"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1121,
+      "payload": "sudoku_train_01121"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 986,
+      "payload": "sudoku_train_00986"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1930,
+      "payload": "sudoku_train_01930"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1396,
+      "payload": "sudoku_train_01396"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 401,
+      "payload": "sudoku_train_00401"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1872,
+      "payload": "sudoku_train_01872"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 816,
+      "payload": "sudoku_train_00816"
+    },
+    {
+      "task": "sudoku",
+      "source_index": 1291,
+      "payload": "sudoku_train_01291"
+    }
+  ]
+}

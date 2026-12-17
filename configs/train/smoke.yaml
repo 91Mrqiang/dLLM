@@ -1,0 +1,62 @@
+seed: 42
+run_name: kde_ce_smoke
+
+model:
+  family: sflm_mdlm
+  name_or_path: checkpoints/base/sflm/tinygsm/mdlm.ckpt
+  quantization: none
+  lora:
+    enabled: true
+    r: 32
+    alpha: 16
+    dropout: 0.05
+
+mixture:
+  version: mixture_v1.0
+  tasks:
+    - name: gsm8k
+      samples_per_round: 50
+      max_new_tokens: 256
+    - name: math500
+      samples_per_round: 50
+      max_new_tokens: 256
+    - name: countdown
+      samples_per_round: 50
+      max_new_tokens: 512
+    - name: sudoku
+      samples_per_round: 50
+      max_new_tokens: 512
+
+rollouts:
+  group_size: 8
+  denoising_steps: 128
+  block_length: 32
+  temperature: 1.0
+  remasking: low_confidence
+  state_source: shared_mask
+
+objective:
+  variant: kde_ce
+  kernel: hamming
+  bandwidth: 0.3
+  beta: 1.0
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  label_smoothing_epsilon: 0.01
+  normalization: masked
+  lambda_kl: 0.0
+
+training:
+  rounds: 2
+  epochs_per_round: 2
+  learning_rate: 1.0e-5
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 8
+
+evaluation:
+  split: dev
+  size: 50
+  denoising_steps: 256
+  block_length: 32
+  temperature: 0.0
+  remasking: low_confidence

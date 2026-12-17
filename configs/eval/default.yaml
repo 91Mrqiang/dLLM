@@ -1,0 +1,11 @@
+benchmarks:
+  - gsm8k
+  - math500
+  - countdown
+  - sudoku
+split: test
+denoising_steps: 256
+block_length: 32
+temperature: 0.0
+remasking: low_confidence
+pass_at_k: [1, 8, 16]

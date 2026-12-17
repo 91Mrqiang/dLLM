@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+.idea/
+.vscode/
+.DS_Store
+
+# Large checkpoints and run outputs
+checkpoints/**/*.ckpt
+checkpoints/**/*.pt
+checkpoints/**/*.pth
+checkpoints/**/*.safetensors
+checkpoints/**/*.bin
+runs/
+artifacts/*
+!artifacts/.gitkeep
+logs/*
+!logs/.gitkeep
+data/generated/
+*.jsonl
+*.log

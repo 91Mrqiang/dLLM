@@ -1,0 +1,56 @@
+{
+  "version": "mixture_v1.0",
+  "seed": 42,
+  "tasks": {
+    "gsm8k": {
+      "train": 7473,
+      "test": 1319
+    },
+    "math500": {
+      "train": 500,
+      "test": 500
+    },
+    "countdown": {
+      "train": 2000,
+      "test": 500
+    },
+    "sudoku": {
+      "train": 2000,
+      "test": 500
+    }
+  },
+  "files": {
+    "countdown_test.jsonl": {
+      "bytes": 209373,
+      "sha256": "26cb49fb1854f5ff68d74d49e82817249d48e5b544dfb0d07b5789b1f7c25239"
+    },
+    "countdown_train.jsonl": {
+      "bytes": 839269,
+      "sha256": "6946e9ed515b216002b912743dc888e764738036703259ef6e95d1f49c136237"
+    },
+    "gsm8k_test.jsonl": {
+      "bytes": 1327057,
+      "sha256": "e6e94ed9425a60495a20c1e3818284ff43964098aa409b041ceaef9bc6106e59"
+    },
+    "gsm8k_train.jsonl": {
+      "bytes": 7404897,
+      "sha256": "c45b0b4054ae94b9b56661cfaeef97bd2a5438ce58ca8242586a835de8cea92a"
+    },
+    "math500_test.jsonl": {
+      "bytes": 618458,
+      "sha256": "c6b4069a8edf0a0d68313142885eb3e222408d9cb358e124de003cd2e141f525"
+    },
+    "math500_train.jsonl": {
+      "bytes": 618458,
+      "sha256": "c6b4069a8edf0a0d68313142885eb3e222408d9cb358e124de003cd2e141f525"
+    },
+    "sudoku_test.jsonl": {
+      "bytes": 474500,
+      "sha256": "e649352f7b03d5bb139c1d21071c3fbf132964fd36901c982c59ee8714a5452d"
+    },
+    "sudoku_train.jsonl": {
+      "bytes": 1900000,
+      "sha256": "8443567dfd577d9d343ed1bb71b801b24f8becaa3e8ca58349fd7865e72c886f"
+    }
+  }
+}

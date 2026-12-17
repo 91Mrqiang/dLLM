@@ -1,0 +1,577 @@
+"""Multi-round Flow-GRPO training script for masked diffusion / discrete flow LMs.
+
+Supports both:
+  - ``llada``: LLaDA-8B-Instruct + 4-bit NF4 QLoRA (DDP x 2 on server GPUs)
+  - ``sflm_mdlm``: S-FLM TinyGSM MDLM baseline checkpoint
+
+Examples (do NOT run full training on low-VRAM GPUs like RTX 3050):
+    # Dry-run config & dataset verification (CPU-only, safe anywhere):
+    python -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_llada.yaml --dry-run
+
+    # Single-GPU S-FLM baseline Flow-GRPO:
+    python -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_sflm.yaml
+
+    # Multi-GPU DDP LLaDA-8B Flow-GRPO:
+    torchrun --nproc_per_node=2 -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_llada.yaml
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+from .data.datasets import DEFAULT_DATA_DIR, load_task_pools, score_response
+from .data.mixture import TASK_ORDER, build_balanced_mixture, write_manifest
+from .models.llada import LLaDAAdapter, LLaDAConfig
+from .models.sflm import SFLMConfig, SFLMMDLMAdapter
+from .rollouts.collect import RolloutRecord, append_jsonl
+from .targets.flow_grpo import (
+    FlowGRPOConfig,
+    compute_time_weight,
+    flow_grpo_loss,
+    masked_sequence_log_prob,
+    sample_masked_inputs,
+)
+from .targets.kde import standardized_advantages
+
+
+@dataclass
+class CachedFlowGRPOSample:
+    """One cached masked-state training example for PPO/GRPO inner epochs."""
+
+    prompt_id: str
+    task: str
+    clean_ids: Any  # CPU LongTensor [L]
+    masked_ids: Any  # CPU LongTensor [L]
+    masked_positions: Any  # CPU LongTensor [M]
+    advantage: float
+    time_weight: float
+    old_log_prob: float
+    ref_log_prob: float | None
+
+
+def load_config(path: str | Path) -> dict[str, Any]:
+    with Path(path).open("r", encoding="utf-8") as handle:
+        cfg = yaml.safe_load(handle)
+    if not isinstance(cfg, dict):
+        raise ValueError("Training config must be a YAML mapping")
+    return cfg
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    try:
+        import torch
+
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+    except ImportError:
+        pass
+
+
+def init_distributed() -> tuple[int, int, int]:
+    """Initialize PyTorch DDP if launched via ``torchrun``."""
+
+    if "RANK" not in os.environ or "WORLD_SIZE" not in os.environ:
+        return 0, 1, 0
+
+    import torch
+    import torch.distributed as dist
+
+    rank = int(os.environ["RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    if not dist.is_initialized():
+        dist.init_process_group(backend=backend)
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+    return rank, world_size, local_rank
+
+
+def build_adapter(config: dict[str, Any], device: str):
+    model_cfg = config["model"]
+    family = str(model_cfg["family"]).lower()
+    lora_cfg = model_cfg.get("lora", {})
+
+    if family == "llada":
+        return LLaDAAdapter(
+            LLaDAConfig(
+                name_or_path=str(model_cfg["name_or_path"]),
+                quantization=str(model_cfg.get("quantization", "nf4")),
+                lora_enabled=bool(lora_cfg.get("enabled", True)),
+                lora_r=int(lora_cfg.get("r", 128)),
+                lora_alpha=int(lora_cfg.get("alpha", 64)),
+                lora_dropout=float(lora_cfg.get("dropout", 0.05)),
+                mask_token_id=int(model_cfg.get("mask_token_id", 126336)),
+                torch_dtype=str(model_cfg.get("torch_dtype", "bfloat16")),
+                device=device,
+            )
+        )
+    if family in {"sflm", "sflm_mdlm"}:
+        return SFLMMDLMAdapter(
+            SFLMConfig(
+                checkpoint=str(model_cfg["name_or_path"]),
+                tokenizer_name=str(model_cfg.get("tokenizer_name", "HuggingFaceTB/SmolLM-135M")),
+                lora_enabled=bool(lora_cfg.get("enabled", True)),
+                lora_r=int(lora_cfg.get("r", 32)),
+                lora_alpha=int(lora_cfg.get("alpha", 16)),
+                lora_dropout=float(lora_cfg.get("dropout", 0.05)),
+                torch_dtype=str(model_cfg.get("torch_dtype", "bfloat16")),
+                device=device,
+            )
+        )
+    raise ValueError(f"Unsupported model family: {family}")
+
+
+def build_flow_grpo_config(config: dict[str, Any]) -> FlowGRPOConfig:
+    obj = config.get("objective", {})
+    return FlowGRPOConfig(
+        clip_eps=float(obj.get("clip_eps", 0.2)),
+        clip_eps_high=(
+            float(obj["clip_eps_high"]) if obj.get("clip_eps_high") is not None else None
+        ),
+        lambda_kl=float(obj.get("lambda_kl", 0.04)),
+        advantage_clip=float(obj.get("advantage_clip", 2.0)),
+        advantage_std_eps=float(obj.get("advantage_std_eps", 0.05)),
+        num_mask_samples=int(obj.get("num_mask_samples", 2)),
+        min_mask_ratio=float(obj.get("min_mask_ratio", 0.15)),
+        max_mask_ratio=float(obj.get("max_mask_ratio", 0.95)),
+        time_weighting=str(obj.get("time_weighting", "uniform")),
+        kl_estimator=str(obj.get("kl_estimator", "k3")),
+    )
+
+
+def build_cached_samples(
+    adapter,
+    group_records: list[RolloutRecord],
+    flow_cfg: FlowGRPOConfig,
+    *,
+    seed: int,
+    skip_zero_std_groups: bool = True,
+) -> list[CachedFlowGRPOSample]:
+    """Compute group-relative advantages and cache old/reference masked log-probs."""
+
+    import torch
+
+    if not group_records:
+        return []
+
+    rewards = [rec.reward for rec in group_records]
+    if skip_zero_std_groups and float(np.std(rewards)) < 1e-8:
+        return []
+
+    advantages = standardized_advantages(
+        rewards,
+        clip=flow_cfg.advantage_clip,
+        std_eps=flow_cfg.advantage_std_eps,
+    )
+
+    gen = torch.Generator(device="cpu")
+    gen.manual_seed(int(seed))
+    rng = np.random.default_rng(int(seed))
+
+    cached: list[CachedFlowGRPOSample] = []
+    was_training = adapter.model.training
+    adapter.model.eval()
+
+    with torch.no_grad():
+        for rec, adv in zip(group_records, advantages):
+            prompt_len = int(rec.metadata.get("prompt_length", sum(rec.shared_visible_mask)))
+            clean_cpu = torch.tensor(rec.token_ids, dtype=torch.long)
+            if clean_cpu.numel() <= prompt_len:
+                continue
+
+            for _ in range(flow_cfg.num_mask_samples):
+                u = float(rng.uniform(flow_cfg.min_mask_ratio, flow_cfg.max_mask_ratio))
+                masked_cpu, masked_pos_cpu = sample_masked_inputs(
+                    clean_cpu,
+                    prompt_length=prompt_len,
+                    mask_token_id=adapter.mask_token_id,
+                    mask_ratio=u,
+                    generator=gen,
+                )
+
+                masked_dev = masked_cpu.to(adapter.device)
+                clean_dev = clean_cpu.to(adapter.device)
+                pos_dev = masked_pos_cpu.to(adapter.device)
+
+                old_logits = adapter.score_tokens(masked_dev)
+                old_lp = float(
+                    masked_sequence_log_prob(old_logits, clean_dev, pos_dev).item()
+                )
+
+                ref_lp: float | None = None
+                if flow_cfg.lambda_kl > 0.0:
+                    with adapter.reference_mode():
+                        ref_logits = adapter.score_tokens(masked_dev)
+                        ref_lp = float(
+                            masked_sequence_log_prob(ref_logits, clean_dev, pos_dev).item()
+                        )
+
+                cached.append(
+                    CachedFlowGRPOSample(
+                        prompt_id=rec.prompt_id,
+                        task=rec.task,
+                        clean_ids=clean_cpu,
+                        masked_ids=masked_cpu,
+                        masked_positions=masked_pos_cpu,
+                        advantage=float(adv),
+                        time_weight=compute_time_weight(u, flow_cfg.time_weighting),
+                        old_log_prob=old_lp,
+                        ref_log_prob=ref_lp,
+                    )
+                )
+
+    if was_training:
+        adapter.model.train()
+    return cached
+
+
+def run_flow_grpo_epoch(
+    adapter,
+    samples: list[CachedFlowGRPOSample],
+    optimizer,
+    flow_cfg: FlowGRPOConfig,
+    *,
+    grad_accum_steps: int = 8,
+    max_grad_norm: float = 1.0,
+    seed: int = 42,
+    use_bf16: bool = True,
+) -> dict[str, float]:
+    """Run one PPO/GRPO optimization epoch over cached masked samples."""
+
+    import torch
+
+    if not samples:
+        return {"steps": 0.0, "loss": 0.0, "pg_loss": 0.0, "kl_loss": 0.0}
+
+    rng = random.Random(seed)
+    order = list(range(len(samples)))
+    rng.shuffle(order)
+
+    adapter.model.train()
+    optimizer.zero_grad(set_to_none=True)
+
+    device_type = "cuda" if "cuda" in str(adapter.device) else "cpu"
+    autocast_enabled = bool(use_bf16 and device_type == "cuda")
+
+    totals = {
+        "loss": 0.0,
+        "pg_loss": 0.0,
+        "kl_loss": 0.0,
+        "clip_fraction": 0.0,
+        "mean_ratio": 0.0,
+        "approx_kl": 0.0,
+    }
+    optim_steps = 0
+
+    for idx, sample_idx in enumerate(order, start=1):
+        sample = samples[sample_idx]
+        masked_dev = sample.masked_ids.to(adapter.device)
+        clean_dev = sample.clean_ids.to(adapter.device)
+        pos_dev = sample.masked_positions.to(adapter.device)
+
+        with torch.autocast(
+            device_type=device_type, dtype=torch.bfloat16, enabled=autocast_enabled
+        ):
+            logits = adapter.score_tokens(masked_dev)
+            cur_lp = masked_sequence_log_prob(logits, clean_dev, pos_dev).unsqueeze(0)
+
+            old_lp = torch.tensor([sample.old_log_prob], dtype=torch.float32, device=adapter.device)
+            adv = torch.tensor([sample.advantage], dtype=torch.float32, device=adapter.device)
+            t_weight = torch.tensor(
+                [sample.time_weight], dtype=torch.float32, device=adapter.device
+            )
+            ref_lp = (
+                torch.tensor([sample.ref_log_prob], dtype=torch.float32, device=adapter.device)
+                if sample.ref_log_prob is not None
+                else None
+            )
+
+            out = flow_grpo_loss(
+                cur_lp,
+                old_lp,
+                adv,
+                ref_log_probs=ref_lp,
+                time_weights=t_weight,
+                config=flow_cfg,
+            )
+            scaled_loss = out.loss / float(grad_accum_steps)
+
+        scaled_loss.backward()
+
+        totals["loss"] += float(out.loss.detach().item())
+        totals["pg_loss"] += float(out.pg_loss.detach().item())
+        totals["kl_loss"] += float(out.kl_loss.detach().item())
+        totals["clip_fraction"] += out.clip_fraction
+        totals["mean_ratio"] += out.mean_ratio
+        totals["approx_kl"] += out.approx_kl
+
+        if idx % grad_accum_steps == 0 or idx == len(order):
+            torch.nn.utils.clip_grad_norm_(adapter.trainable_parameters(), max_grad_norm)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            optim_steps += 1
+
+    denom = float(len(order))
+    metrics = {k: v / denom for k, v in totals.items()}
+    metrics["steps"] = float(optim_steps)
+    metrics["samples"] = float(len(order))
+    return metrics
+
+
+def validate_flow_grpo_setup(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate config & dataset availability on CPU without loading any model."""
+
+    required = {"seed", "model", "mixture", "rollouts", "objective", "training"}
+    missing = sorted(required.difference(config))
+    if missing:
+        raise ValueError(f"Missing config sections: {missing}")
+
+    data_dir = Path(config["mixture"].get("data_dir", DEFAULT_DATA_DIR))
+    pools = load_task_pools(data_dir=data_dir, split="train")
+    tasks_cfg = config["mixture"]["tasks"]
+    group_size = int(config["rollouts"]["group_size"])
+    rounds = int(config["training"]["rounds"])
+    flow_cfg = build_flow_grpo_config(config)
+
+    per_round_prompts = sum(int(t["samples_per_round"]) for t in tasks_cfg)
+    summary = {
+        "run_name": config.get("run_name", "flow_grpo"),
+        "model_family": config["model"]["family"],
+        "model_path": config["model"]["name_or_path"],
+        "data_dir": str(data_dir),
+        "train_pool_sizes": {k: len(v) for k, v in pools.items()},
+        "rounds": rounds,
+        "prompts_per_round": per_round_prompts,
+        "group_size": group_size,
+        "rollouts_per_round": per_round_prompts * group_size,
+        "flow_grpo": asdict(flow_cfg),
+    }
+    return summary
+
+
+def train_flow_grpo(config: dict[str, Any]) -> None:
+    """Execute the full multi-round Flow-GRPO training loop."""
+
+    import torch
+    from torch.nn.parallel import DistributedDataParallel as DDP
+
+    rank, world_size, local_rank = init_distributed()
+    is_main = rank == 0
+
+    seed = int(config["seed"])
+    seed_everything(seed + rank)
+
+    device = f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu"
+    run_name = str(config.get("run_name", "flow_grpo"))
+    output_root = Path(config.get("output_dir", Path("runs") / run_name))
+    if is_main:
+        output_root.mkdir(parents=True, exist_ok=True)
+        (output_root / "config.yaml").write_text(
+            yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8"
+        )
+
+    data_dir = Path(config["mixture"].get("data_dir", DEFAULT_DATA_DIR))
+    pools = load_task_pools(data_dir=data_dir, split="train")
+    task_max_tokens = {
+        str(t["name"]): int(t.get("max_new_tokens", 256)) for t in config["mixture"]["tasks"]
+    }
+    samples_per_task = int(config["mixture"]["tasks"][0]["samples_per_round"])
+
+    flow_cfg = build_flow_grpo_config(config)
+    rollout_cfg = config["rollouts"]
+    train_cfg = config["training"]
+
+    adapter = build_adapter(config, device=device)
+    adapter.load()
+    if world_size > 1:
+        adapter._model = DDP(
+            adapter.model,
+            device_ids=[local_rank] if torch.cuda.is_available() else None,
+            find_unused_parameters=False,
+        )
+
+    optimizer = torch.optim.AdamW(
+        adapter.trainable_parameters(),
+        lr=float(train_cfg.get("learning_rate", 1e-5)),
+        weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+    )
+
+    rounds = int(train_cfg["rounds"])
+    epochs_per_round = int(train_cfg.get("epochs_per_round", 2))
+    grad_accum = int(train_cfg.get("gradient_accumulation_steps", 8))
+    max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+    skip_zero_std = bool(config["objective"].get("skip_zero_std_groups", True))
+    group_size = int(rollout_cfg["group_size"])
+    metrics_path = output_root / "metrics.jsonl"
+
+    for round_idx in range(rounds):
+        t0 = time.time()
+        mixture = build_balanced_mixture(
+            pools,
+            samples_per_task=samples_per_task,
+            seed=seed,
+            round_index=round_idx,
+            task_order=TASK_ORDER,
+        )
+        if is_main:
+            write_manifest(
+                output_root / f"mixture_round_{round_idx}.json",
+                mixture,
+                version=str(config["mixture"].get("version", "mixture_v1.0")),
+                seed=seed,
+                round_index=round_idx,
+            )
+
+        # Shard prompts across DDP ranks
+        rank_items = mixture[rank::world_size]
+        round_rollouts_path = output_root / "rollouts" / f"round_{round_idx}_rank_{rank}.jsonl"
+
+        all_cached: list[CachedFlowGRPOSample] = []
+        task_rewards: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
+
+        for item_idx, item in enumerate(rank_items):
+            record = item.payload
+            prompt_id = str(record["prompt_id"])
+            task = item.task
+            max_new_tokens = task_max_tokens.get(task, 256)
+
+            generations = adapter.generate_with_record(
+                [record["prompt"]],
+                group_size=group_size,
+                max_new_tokens=max_new_tokens,
+                denoising_steps=int(rollout_cfg.get("denoising_steps", 128)),
+                block_length=int(rollout_cfg.get("block_length", 32)),
+                temperature=float(rollout_cfg.get("temperature", 1.0)),
+                remasking=str(rollout_cfg.get("remasking", "low_confidence")),
+                prompt_id=prompt_id,
+            )
+
+            group_records: list[RolloutRecord] = []
+            for gen_rec in generations:
+                resp_ids = gen_rec.metadata.get("response_token_ids", gen_rec.token_ids)
+                response_text = adapter.decode(resp_ids)
+                reward = float(score_response(task, response_text, record))
+                task_rewards[task].append(reward)
+                group_records.append(
+                    RolloutRecord(
+                        round_index=round_idx,
+                        prompt_id=prompt_id,
+                        task=task,
+                        prompt=record["prompt"],
+                        group_id=f"{round_idx}:{prompt_id}",
+                        sample_id=gen_rec.sample_id,
+                        response=response_text,
+                        reward=reward,
+                        token_ids=gen_rec.token_ids,
+                        shared_visible_mask=gen_rec.shared_visible_mask,
+                        metadata=gen_rec.metadata,
+                    )
+                )
+
+            append_jsonl(round_rollouts_path, group_records)
+            cached = build_cached_samples(
+                adapter,
+                group_records,
+                flow_cfg,
+                seed=seed + round_idx * 100_000 + item_idx * 100 + rank,
+                skip_zero_std_groups=skip_zero_std,
+            )
+            all_cached.extend(cached)
+
+        for epoch in range(epochs_per_round):
+            epoch_metrics = run_flow_grpo_epoch(
+                adapter,
+                all_cached,
+                optimizer,
+                flow_cfg,
+                grad_accum_steps=grad_accum,
+                max_grad_norm=max_grad_norm,
+                seed=seed + round_idx * 100 + epoch,
+                use_bf16=(config["model"].get("torch_dtype", "bfloat16") == "bfloat16"),
+            )
+            if is_main:
+                reward_summary = {
+                    f"reward_{task}": float(np.mean(vals)) if vals else 0.0
+                    for task, vals in task_rewards.items()
+                }
+                log_row = {
+                    "round": round_idx,
+                    "epoch": epoch,
+                    "elapsed_sec": round(time.time() - t0, 2),
+                    **reward_summary,
+                    **epoch_metrics,
+                }
+                with metrics_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(log_row, ensure_ascii=False) + "\n")
+                print(
+                    f"[Round {round_idx} | Epoch {epoch}] "
+                    f"loss={epoch_metrics['loss']:.4f} "
+                    f"pg={epoch_metrics['pg_loss']:.4f} "
+                    f"kl={epoch_metrics['kl_loss']:.4f} "
+                    f"clip={epoch_metrics['clip_fraction']:.3f} "
+                    f"rewards={reward_summary}"
+                )
+
+        if is_main:
+            ckpt_dir = output_root / "checkpoints" / f"round_{round_idx}"
+            if isinstance(adapter.model, DDP):
+                adapter._model = adapter.model.module
+                adapter.save_pretrained(ckpt_dir)
+                adapter._model = DDP(
+                    adapter.model,
+                    device_ids=[local_rank] if torch.cuda.is_available() else None,
+                    find_unused_parameters=False,
+                )
+            else:
+                adapter.save_pretrained(ckpt_dir)
+
+    if world_size > 1:
+        import torch.distributed as dist
+
+        dist.destroy_process_group()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("configs/train/flow_grpo_llada.yaml"),
+        help="Path to the Flow-GRPO YAML config",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate config and datasets on CPU without loading models or GPU memory",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    config = load_config(args.config)
+    summary = validate_flow_grpo_setup(config)
+    if args.dry_run:
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        print(f"Dry-run OK: {args.config}")
+        return 0
+    train_flow_grpo(config)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

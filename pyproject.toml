@@ -1,0 +1,34 @@
+.[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kde-dfm"
+version = "0.1.0"
+description = "KDE-weighted post-training for discrete flow/masked diffusion language models"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "numpy>=1.24",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+train = [
+  "torch>=2.2",
+  "transformers>=4.40",
+  "datasets>=2.18",
+  "accelerate>=0.30",
+  "peft>=0.10",
+  "bitsandbytes>=0.43",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["kde_dfm*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
