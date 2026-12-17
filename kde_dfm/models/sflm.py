@@ -17,7 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-from .llada import GenerationRecord, _add_gumbel_noise, _get_num_transfer_tokens
+from .llada import (
+    GenerationRecord,
+    _add_gumbel_noise,
+    _gather_selected_probs,
+    _get_num_transfer_tokens,
+)
 
 DEFAULT_CHECKPOINT = Path("checkpoints/base/sflm/tinygsm/mdlm.ckpt")
 DEFAULT_LOCAL_TOKENIZER = Path("checkpoints/base/sflm/tokenizer")
@@ -463,9 +468,7 @@ class SFLMMDLMAdapter:
                     del logits_with_noise
 
                     if remasking == "low_confidence":
-                        probs = F.softmax(logits.to(torch.float32), dim=-1)
-                        x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
-                        del probs
+                        x0_p = _gather_selected_probs(logits, x0, mask_index)
                     else:
                         x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
                     del logits
@@ -553,9 +556,7 @@ class SFLMMDLMAdapter:
                     del logits_with_noise
 
                     if remasking == "low_confidence":
-                        probs = F.softmax(logits.to(torch.float32), dim=-1)
-                        x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
-                        del probs
+                        x0_p = _gather_selected_probs(logits, x0, mask_index)
                     else:
                         x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
                     del logits

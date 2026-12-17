@@ -113,27 +113,28 @@ def masked_sequence_log_prob(
     """Compute log-probability of ``target_token_ids`` at ``masked_positions``.
 
     Args:
-        logits: Float tensor ``[L, V]`` (or ``[B, L, V]`` if batched).
+        logits: Float tensor ``[L, V]`` for a single sequence.
         target_token_ids: Long tensor ``[L]`` (clean rollout tokens).
         masked_positions: Long tensor ``[M]`` of masked indices.
         reduction: ``"mean"`` (per-masked-token average, default) or ``"sum"``.
     """
 
     torch = _require_torch()
+    if logits.ndim != 2:
+        raise ValueError(f"masked_sequence_log_prob expects 2D logits [L, V], got {tuple(logits.shape)}")
     positions = torch.as_tensor(masked_positions, dtype=torch.long, device=logits.device)
     if positions.numel() == 0:
         raise ValueError("masked_positions must be non-empty")
 
     selected_logits = logits.index_select(0, positions).float()
-    log_probs = torch.log_softmax(selected_logits, dim=-1)
-    targets = target_token_ids.index_select(0, positions).unsqueeze(-1)
-    token_log_probs = log_probs.gather(-1, targets).squeeze(-1)
-
-    if reduction == "mean":
-        return token_log_probs.mean()
-    if reduction == "sum":
-        return token_log_probs.sum()
-    raise ValueError(f"Unknown reduction: {reduction}")
+    targets = torch.as_tensor(target_token_ids, dtype=torch.long, device=logits.device).index_select(
+        0, positions
+    )
+    # Fused -cross_entropy is mathematically identical to log_softmax().gather()
+    # while avoiding an extra [M, V] float32 log_probs buffer in the autograd graph.
+    if reduction not in {"mean", "sum"}:
+        raise ValueError(f"Unknown reduction: {reduction}")
+    return -torch.nn.functional.cross_entropy(selected_logits, targets, reduction=reduction)
 
 
 def flow_grpo_loss(

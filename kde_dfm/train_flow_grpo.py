@@ -386,6 +386,7 @@ def run_flow_grpo_epoch(
         totals["clip_fraction"] += out.clip_fraction
         totals["mean_ratio"] += out.mean_ratio
         totals["approx_kl"] += out.approx_kl
+        del logits, cur_lp, out, scaled_loss
 
         if is_sync_step:
             torch.nn.utils.clip_grad_norm_(adapter.trainable_parameters(), max_grad_norm)
@@ -578,6 +579,8 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
 
         all_cached = sync_and_shard_cached_samples(all_cached, rank=rank, world_size=world_size)
         merged_rewards = gather_task_rewards(task_rewards, world_size=world_size)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
         for epoch in range(epochs_per_round):
             epoch_metrics = run_flow_grpo_epoch(

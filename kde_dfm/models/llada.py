@@ -88,6 +88,36 @@ def _add_gumbel_noise(logits, temperature: float):
     return noise
 
 
+def _gather_selected_probs(logits, x0, mask_index, chunk_size: int = 512):
+    """Compute softmax probability p(x0) ONLY on masked positions in chunks.
+
+    Avoids materializing a full ``[B, L, V]`` float32 softmax tensor (which would
+    cost 6+ GiB for LLaDA-8B or batch_size=32 S-FLM).
+    """
+
+    import torch
+    import torch.nn.functional as F
+
+    x0_p = torch.zeros(x0.shape, device=logits.device, dtype=torch.float32)
+    flat_mask = mask_index.reshape(-1)
+    active_idx = torch.nonzero(flat_mask, as_tuple=False).squeeze(-1)
+    if active_idx.numel() == 0:
+        return x0_p
+
+    flat_logits = logits.reshape(-1, logits.shape[-1])
+    flat_x0 = x0.reshape(-1)
+    flat_out = x0_p.reshape(-1)
+
+    for start in range(0, active_idx.numel(), chunk_size):
+        idx = active_idx[start : start + chunk_size]
+        chunk_logits = flat_logits.index_select(0, idx).float()
+        chunk_targets = flat_x0.index_select(0, idx)
+        # p(target) = exp(-cross_entropy(logits, target)) without materializing full probs
+        chunk_nll = F.cross_entropy(chunk_logits, chunk_targets, reduction="none")
+        flat_out.index_copy_(0, idx, torch.exp(-chunk_nll))
+    return x0_p
+
+
 def _get_num_transfer_tokens(mask_index, steps: int):
     import torch
 
@@ -257,14 +287,15 @@ class LLaDAAdapter:
 
                     logits_with_noise = _add_gumbel_noise(logits, temperature=temperature)
                     x0 = torch.argmax(logits_with_noise, dim=-1)
+                    del logits_with_noise
 
                     if remasking == "low_confidence":
-                        probs = F.softmax(logits.to(torch.float32), dim=-1)
-                        x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
+                        x0_p = _gather_selected_probs(logits, x0, mask_index)
                     elif remasking == "random":
                         x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
                     else:
                         raise ValueError(f"Unsupported remasking strategy: {remasking}")
+                    del logits, outputs
 
                     x0_p[:, block_end:] = -float("inf")
                     x0 = torch.where(mask_index, x0, x)

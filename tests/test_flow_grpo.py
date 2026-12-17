@@ -12,6 +12,7 @@ from kde_dfm.rollouts.collect import RolloutRecord
 from kde_dfm.targets.flow_grpo import (
     FlowGRPOConfig,
     flow_grpo_loss,
+    masked_sequence_log_prob,
     sample_masked_inputs,
 )
 from kde_dfm.train_flow_grpo import build_cached_samples, run_flow_grpo_epoch
@@ -108,6 +109,126 @@ class FlowGRPOTests(unittest.TestCase):
         self.assertGreater(metrics["steps"], 0.0)
         after = adapter.model[1].weight.detach()
         self.assertFalse(torch.allclose(before, after))
+
+    def test_full_grpo_step_old_vs_fused_gradients_match(self) -> None:
+        """Compare a complete Flow-GRPO step (loss + per-param grads + weight update)
+        between legacy log_softmax+gather and fused -F.cross_entropy."""
+
+        def _legacy_masked_sequence_log_prob(logits, target_ids, positions, reduction="mean"):
+            sel = logits.index_select(0, positions).float()
+            lps = torch.log_softmax(sel, dim=-1)
+            tok_lps = lps.gather(-1, target_ids.index_select(0, positions).unsqueeze(-1)).squeeze(-1)
+            return tok_lps.mean() if reduction == "mean" else tok_lps.sum()
+
+        for reduction in ("mean", "sum"):
+            torch.manual_seed(123)
+            adapter_old = _TinyDummyAdapter(vocab_size=64, hidden=24, mask_token_id=63)
+            adapter_new = _TinyDummyAdapter(vocab_size=64, hidden=24, mask_token_id=63)
+            adapter_new.model.load_state_dict(adapter_old.model.state_dict())
+
+            flow_cfg = FlowGRPOConfig(clip_eps=0.2, lambda_kl=0.04, kl_estimator="k3")
+            opt_old = torch.optim.AdamW(adapter_old.trainable_parameters(), lr=1e-3)
+            opt_new = torch.optim.AdamW(adapter_new.trainable_parameters(), lr=1e-3)
+            opt_old.zero_grad(set_to_none=True)
+            opt_new.zero_grad(set_to_none=True)
+
+            # Simulate a 4-sample accumulated Flow-GRPO step with mixed advantages & non-unit ratios
+            gen = torch.Generator().manual_seed(7)
+            batch_specs = [
+                (1.2, 0.85, -0.15),   # +adv, ratio != 1 (unclipped)
+                (-1.1, 1.10, 0.25),   # -adv, ratio != 1 (clipped)
+                (0.7, 0.95, 0.30),    # +adv, ratio != 1 (clipped)
+                (-0.8, 1.10, -0.08),  # -adv, ratio != 1 (unclipped)
+            ]
+
+            for adv_val, t_w, lp_shift in batch_specs:
+                clean_ids = torch.randint(0, 62, (16,), generator=gen, dtype=torch.long)
+                masked_ids, masked_pos = sample_masked_inputs(
+                    clean_ids, prompt_length=5, mask_token_id=63, mask_ratio=0.5, generator=gen
+                )
+
+                with torch.no_grad():
+                    base_lp = masked_sequence_log_prob(
+                        adapter_old.score_tokens(masked_ids),
+                        clean_ids,
+                        masked_pos,
+                        reduction=reduction,
+                    )
+                    self.assertEqual(base_lp.shape, torch.Size([]))
+                    old_lp = (base_lp + lp_shift).unsqueeze(0)
+                    ref_lp = (base_lp - 0.12).unsqueeze(0)
+
+                adv = torch.tensor([adv_val], dtype=torch.float32)
+                tw = torch.tensor([t_w], dtype=torch.float32)
+
+                # Legacy path
+                logits_old = adapter_old.score_tokens(masked_ids)
+                cur_lp_old = _legacy_masked_sequence_log_prob(
+                    logits_old, clean_ids, masked_pos, reduction=reduction
+                )
+                self.assertEqual(cur_lp_old.shape, torch.Size([]))
+                out_old = flow_grpo_loss(
+                    cur_lp_old.unsqueeze(0),
+                    old_lp,
+                    adv,
+                    ref_log_probs=ref_lp,
+                    time_weights=tw,
+                    config=flow_cfg,
+                )
+                (out_old.loss / len(batch_specs)).backward()
+
+                # New fused path (exact GRPO call pattern: .unsqueeze(0))
+                logits_new = adapter_new.score_tokens(masked_ids)
+                cur_lp_new = masked_sequence_log_prob(
+                    logits_new, clean_ids, masked_pos, reduction=reduction
+                )
+                self.assertEqual(cur_lp_new.shape, torch.Size([]))
+                out_new = flow_grpo_loss(
+                    cur_lp_new.unsqueeze(0),
+                    old_lp,
+                    adv,
+                    ref_log_probs=ref_lp,
+                    time_weights=tw,
+                    config=flow_cfg,
+                )
+                (out_new.loss / len(batch_specs)).backward()
+
+                self.assertAlmostEqual(
+                    float(cur_lp_old.item()), float(cur_lp_new.item()), places=5
+                )
+                self.assertAlmostEqual(
+                    float(out_old.loss.item()), float(out_new.loss.item()), places=5
+                )
+                self.assertAlmostEqual(
+                    float(out_old.pg_loss.item()), float(out_new.pg_loss.item()), places=5
+                )
+                self.assertAlmostEqual(
+                    float(out_old.kl_loss.item()), float(out_new.kl_loss.item()), places=5
+                )
+
+            # Verify every parameter's accumulated gradient matches
+            for (name, p_old), (_, p_new) in zip(
+                adapter_old.model.named_parameters(), adapter_new.model.named_parameters()
+            ):
+                self.assertIsNotNone(p_old.grad, msg=f"Missing old grad on {name}")
+                self.assertIsNotNone(p_new.grad, msg=f"Missing new grad on {name}")
+                max_diff = float((p_old.grad - p_new.grad).abs().max().item())
+                self.assertLess(
+                    max_diff,
+                    1e-5,
+                    msg=f"Grad mismatch on {name} (reduction={reduction}): max_diff={max_diff}",
+                )
+
+            # Verify optimizer step produces identical parameter updates
+            opt_old.step()
+            opt_new.step()
+            for (name, p_old), (_, p_new) in zip(
+                adapter_old.model.named_parameters(), adapter_new.model.named_parameters()
+            ):
+                self.assertTrue(
+                    torch.allclose(p_old, p_new, atol=1e-6, rtol=1e-5),
+                    msg=f"Post-step weight mismatch on {name}",
+                )
 
     def test_mixture_v1_datasets_loaded_and_scorable(self) -> None:
         data_dir = Path("data/mixture_v1.0")

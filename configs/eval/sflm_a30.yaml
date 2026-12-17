@@ -13,7 +13,7 @@ benchmarks:
 
 split: test
 samples_per_task: 0
-batch_size: 16
+batch_size: 32
 denoising_steps: 128
 max_new_tokens: 256
 block_length: null
