@@ -1,5 +1,6 @@
 seed: 42
-run_name: flow_grpo_sflm_mdlm
+run_name: flow_grpo_sflm_4xa30
+output_dir: runs/flow_grpo_sflm_4xa30
 
 model:
   family: sflm_mdlm
@@ -19,24 +20,25 @@ mixture:
   data_dir: data/mixture_v1.0
   tasks:
     - name: gsm8k
-      samples_per_round: 50
+      samples_per_round: 100
       max_new_tokens: 256
     - name: math500
-      samples_per_round: 50
+      samples_per_round: 100
       max_new_tokens: 256
     - name: countdown
-      samples_per_round: 50
+      samples_per_round: 100
       max_new_tokens: 256
     - name: sudoku
-      samples_per_round: 50
+      samples_per_round: 100
       max_new_tokens: 256
 
 rollouts:
   group_size: 8
-  denoising_steps: 64
-  block_length: 32
+  denoising_steps: 128
+  block_length: null
   temperature: 1.0
-  remasking: low_confidence
+  remasking: random
+  use_tinygsm_format: true
 
 objective:
   variant: flow_grpo
@@ -52,18 +54,20 @@ objective:
   skip_zero_std_groups: true
 
 training:
-  rounds: 2
+  rounds: 3
   epochs_per_round: 2
   learning_rate: 2.0e-5
   weight_decay: 0.01
   per_device_batch_size: 1
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 4
   max_grad_norm: 1.0
+  distributed: ddp
+  num_devices: 4
 
 evaluation:
-  split: dev
-  size: 50
+  split: test
+  size: 200
   denoising_steps: 128
-  block_length: 32
-  temperature: 0.0
-  remasking: low_confidence
+  block_length: null
+  temperature: 0.7
+  remasking: random

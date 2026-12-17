@@ -40,6 +40,7 @@ class CheckpointMetadata:
 @dataclass(frozen=True)
 class SFLMConfig:
     checkpoint: str | Path = DEFAULT_CHECKPOINT
+    adapter_path: str | Path | None = None
     tokenizer_name: str = EXPECTED_TOKENIZER
     vocab_size: int = DEFAULT_SFLM_VOCAB_SIZE
     mask_token_id: int = DEFAULT_SFLM_MASK_TOKEN_ID
@@ -331,17 +332,35 @@ class SFLMMDLMAdapter:
             self._tokenizer.pad_token = self._tokenizer.eos_token
 
         backbone = _build_ddit_backbone(self.config)
-        ckpt = load_torch_checkpoint(self.checkpoint, map_location="cpu")
-        raw_state = ckpt.get("state_dict", ckpt)
-        stripped = {
-            (k[len("backbone.") :] if k.startswith("backbone.") else k): v
-            for k, v in raw_state.items()
-            if k.startswith("backbone.")
-        }
+        ckpt_path = self.checkpoint
+        if ckpt_path.is_dir() and (ckpt_path / "model.pt").is_file():
+            ckpt_path = ckpt_path / "model.pt"
+        ckpt = load_torch_checkpoint(ckpt_path, map_location="cpu")
+        raw_state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+        has_backbone_prefix = any(k.startswith("backbone.") for k in raw_state.keys())
+        if has_backbone_prefix:
+            stripped = {
+                k[len("backbone.") :]: v
+                for k, v in raw_state.items()
+                if k.startswith("backbone.")
+            }
+        else:
+            stripped = {
+                (k[len("module.") :] if k.startswith("module.") else k): v
+                for k, v in raw_state.items()
+            }
         backbone.load_state_dict(stripped, strict=True)
         backbone = backbone.to(device=self.config.device, dtype=compute_dtype)
 
-        if self.config.lora_enabled:
+        if self.config.adapter_path is not None:
+            from peft import PeftModel
+
+            backbone = PeftModel.from_pretrained(
+                backbone,
+                str(self.config.adapter_path),
+                is_trainable=bool(self.config.lora_enabled),
+            )
+        elif self.config.lora_enabled:
             from peft import LoraConfig, get_peft_model
 
             lora_cfg = LoraConfig(
@@ -357,8 +376,9 @@ class SFLMMDLMAdapter:
 
     @contextmanager
     def reference_mode(self) -> Iterator[None]:
-        if hasattr(self.model, "disable_adapter"):
-            with self.model.disable_adapter():
+        raw_model = self.model.module if hasattr(self.model, "module") else self.model
+        if hasattr(raw_model, "disable_adapter"):
+            with raw_model.disable_adapter():
                 yield
         else:
             yield
@@ -481,10 +501,11 @@ class SFLMMDLMAdapter:
         *,
         max_new_tokens: int = 256,
         denoising_steps: int = 128,
-        block_length: int = 32,
+        block_length: int | None = None,
         temperature: float = 1.0,
-        remasking: str = "low_confidence",
+        remasking: str = "random",
         prompt_id: str = "prompt",
+        max_total_length: int = DEFAULT_SFLM_MAX_LENGTH,
     ) -> list[GenerationRecord]:
         """Masked diffusion sampling matching the shared experiment protocol."""
 
@@ -495,9 +516,13 @@ class SFLMMDLMAdapter:
             raise ValueError("generate_with_record expects a single prompt per call")
 
         prompt_ids = self.encode_prompt(prompts[0])
-        prompt_len = len(prompt_ids)
-        total_len = prompt_len + max_new_tokens
-        num_blocks = max(1, max_new_tokens // block_length)
+        prompt_len = min(len(prompt_ids), max_total_length - 1)
+        prompt_ids = prompt_ids[:prompt_len]
+        eff_new = min(int(max_new_tokens), max(1, int(max_total_length) - prompt_len))
+        total_len = prompt_len + eff_new
+        eff_block = int(block_length) if block_length is not None else eff_new
+        eff_block = max(1, min(eff_block, eff_new))
+        num_blocks = math.ceil(eff_new / eff_block)
         steps_per_block = max(1, denoising_steps // num_blocks)
 
         was_training = self.model.training
@@ -512,8 +537,8 @@ class SFLMMDLMAdapter:
             x[:, :prompt_len] = torch.tensor(prompt_ids, dtype=torch.long, device=self.device)
 
             for block_idx in range(num_blocks):
-                block_start = prompt_len + block_idx * block_length
-                block_end = min(total_len, block_start + block_length)
+                block_start = prompt_len + block_idx * eff_block
+                block_end = min(total_len, block_start + eff_block)
                 block_mask = x[:, block_start:block_end] == self.mask_token_id
                 num_transfer = _get_num_transfer_tokens(block_mask, steps_per_block)
 
@@ -524,10 +549,10 @@ class SFLMMDLMAdapter:
                     x0 = torch.argmax(logits_with_noise, dim=-1)
 
                     if remasking == "low_confidence":
-                        probs = F.softmax(logits.to(torch.float64), dim=-1)
+                        probs = F.softmax(logits.to(torch.float32), dim=-1)
                         x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
                     else:
-                        x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float64)
+                        x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
 
                     x0_p[:, block_end:] = -float("inf")
                     x0 = torch.where(mask_index, x0, x)
@@ -544,7 +569,7 @@ class SFLMMDLMAdapter:
         if was_training:
             self.model.train()
 
-        visible_mask = [True] * prompt_len + [False] * max_new_tokens
+        visible_mask = [True] * prompt_len + [False] * eff_new
         return [
             GenerationRecord(
                 prompt_id=prompt_id,
@@ -582,7 +607,8 @@ class SFLMMDLMAdapter:
 
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
-        if hasattr(self.model, "save_pretrained"):
-            self.model.save_pretrained(out)
+        raw_model = self.model.module if hasattr(self.model, "module") else self.model
+        if hasattr(raw_model, "save_pretrained"):
+            raw_model.save_pretrained(out)
         else:
-            torch.save(self.model.state_dict(), out / "model.pt")
+            torch.save(raw_model.state_dict(), out / "model.pt")

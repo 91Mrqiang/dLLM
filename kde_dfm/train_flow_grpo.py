@@ -31,6 +31,7 @@ import yaml
 
 from .data.datasets import DEFAULT_DATA_DIR, load_task_pools, score_response
 from .data.mixture import TASK_ORDER, build_balanced_mixture, write_manifest
+from .eval.evaluate import evaluate_prediction, format_prompt_for_sflm
 from .models.llada import LLaDAAdapter, LLaDAConfig
 from .models.sflm import SFLMConfig, SFLMMDLMAdapter
 from .rollouts.collect import RolloutRecord, append_jsonl
@@ -239,6 +240,52 @@ def build_cached_samples(
     return cached
 
 
+def sync_and_shard_cached_samples(
+    local_samples: list[CachedFlowGRPOSample],
+    rank: int,
+    world_size: int,
+) -> list[CachedFlowGRPOSample]:
+    """Gather cached samples across DDP ranks and re-shard evenly to avoid deadlock."""
+
+    if world_size <= 1:
+        return local_samples
+
+    import torch.distributed as dist
+
+    gathered: list[list[CachedFlowGRPOSample]] = [None] * world_size  # type: ignore[list-item]
+    dist.all_gather_object(gathered, local_samples)
+    flat: list[CachedFlowGRPOSample] = []
+    for chunk in gathered:
+        flat.extend(chunk)
+    if not flat:
+        return []
+    remainder = len(flat) % world_size
+    if remainder:
+        pad_needed = world_size - remainder
+        flat.extend(flat[:pad_needed])
+    return flat[rank::world_size]
+
+
+def gather_task_rewards(
+    local_rewards: dict[str, list[float]],
+    world_size: int,
+) -> dict[str, list[float]]:
+    """Aggregate per-task rollout rewards across DDP ranks for rank-0 logging."""
+
+    if world_size <= 1:
+        return local_rewards
+
+    import torch.distributed as dist
+
+    gathered: list[dict[str, list[float]]] = [None] * world_size  # type: ignore[list-item]
+    dist.all_gather_object(gathered, local_rewards)
+    merged: dict[str, list[float]] = {task: [] for task in local_rewards}
+    for shard in gathered:
+        for task, vals in shard.items():
+            merged.setdefault(task, []).extend(vals)
+    return merged
+
+
 def run_flow_grpo_epoch(
     adapter,
     samples: list[CachedFlowGRPOSample],
@@ -252,10 +299,20 @@ def run_flow_grpo_epoch(
 ) -> dict[str, float]:
     """Run one PPO/GRPO optimization epoch over cached masked samples."""
 
+    from contextlib import nullcontext
     import torch
 
     if not samples:
-        return {"steps": 0.0, "loss": 0.0, "pg_loss": 0.0, "kl_loss": 0.0}
+        return {
+            "steps": 0.0,
+            "samples": 0.0,
+            "loss": 0.0,
+            "pg_loss": 0.0,
+            "kl_loss": 0.0,
+            "clip_fraction": 0.0,
+            "mean_ratio": 1.0,
+            "approx_kl": 0.0,
+        }
 
     rng = random.Random(seed)
     order = list(range(len(samples)))
@@ -266,6 +323,7 @@ def run_flow_grpo_epoch(
 
     device_type = "cuda" if "cuda" in str(adapter.device) else "cpu"
     autocast_enabled = bool(use_bf16 and device_type == "cuda")
+    has_no_sync = hasattr(adapter.model, "no_sync")
 
     totals = {
         "loss": 0.0,
@@ -283,34 +341,44 @@ def run_flow_grpo_epoch(
         clean_dev = sample.clean_ids.to(adapter.device)
         pos_dev = sample.masked_positions.to(adapter.device)
 
-        with torch.autocast(
-            device_type=device_type, dtype=torch.bfloat16, enabled=autocast_enabled
-        ):
-            logits = adapter.score_tokens(masked_dev)
-            cur_lp = masked_sequence_log_prob(logits, clean_dev, pos_dev).unsqueeze(0)
+        is_sync_step = (idx % grad_accum_steps == 0) or (idx == len(order))
+        sync_ctx = adapter.model.no_sync() if (has_no_sync and not is_sync_step) else nullcontext()
 
-            old_lp = torch.tensor([sample.old_log_prob], dtype=torch.float32, device=adapter.device)
-            adv = torch.tensor([sample.advantage], dtype=torch.float32, device=adapter.device)
-            t_weight = torch.tensor(
-                [sample.time_weight], dtype=torch.float32, device=adapter.device
-            )
-            ref_lp = (
-                torch.tensor([sample.ref_log_prob], dtype=torch.float32, device=adapter.device)
-                if sample.ref_log_prob is not None
-                else None
-            )
+        with sync_ctx:
+            with torch.autocast(
+                device_type=device_type, dtype=torch.bfloat16, enabled=autocast_enabled
+            ):
+                logits = adapter.score_tokens(masked_dev)
+                cur_lp = masked_sequence_log_prob(logits, clean_dev, pos_dev).unsqueeze(0)
 
-            out = flow_grpo_loss(
-                cur_lp,
-                old_lp,
-                adv,
-                ref_log_probs=ref_lp,
-                time_weights=t_weight,
-                config=flow_cfg,
-            )
-            scaled_loss = out.loss / float(grad_accum_steps)
+                old_lp = torch.tensor(
+                    [sample.old_log_prob], dtype=torch.float32, device=adapter.device
+                )
+                adv = torch.tensor(
+                    [sample.advantage], dtype=torch.float32, device=adapter.device
+                )
+                t_weight = torch.tensor(
+                    [sample.time_weight], dtype=torch.float32, device=adapter.device
+                )
+                ref_lp = (
+                    torch.tensor(
+                        [sample.ref_log_prob], dtype=torch.float32, device=adapter.device
+                    )
+                    if sample.ref_log_prob is not None
+                    else None
+                )
 
-        scaled_loss.backward()
+                out = flow_grpo_loss(
+                    cur_lp,
+                    old_lp,
+                    adv,
+                    ref_log_probs=ref_lp,
+                    time_weights=t_weight,
+                    config=flow_cfg,
+                )
+                scaled_loss = out.loss / float(grad_accum_steps)
+
+            scaled_loss.backward()
 
         totals["loss"] += float(out.loss.detach().item())
         totals["pg_loss"] += float(out.pg_loss.detach().item())
@@ -319,7 +387,7 @@ def run_flow_grpo_epoch(
         totals["mean_ratio"] += out.mean_ratio
         totals["approx_kl"] += out.approx_kl
 
-        if idx % grad_accum_steps == 0 or idx == len(order):
+        if is_sync_step:
             torch.nn.utils.clip_grad_norm_(adapter.trainable_parameters(), max_grad_norm)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
@@ -416,6 +484,12 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
     skip_zero_std = bool(config["objective"].get("skip_zero_std_groups", True))
     group_size = int(rollout_cfg["group_size"])
+    raw_block_len = rollout_cfg.get("block_length", None)
+    block_length = int(raw_block_len) if raw_block_len is not None else None
+    model_family = str(config["model"]["family"]).lower()
+    use_tinygsm_format = bool(
+        rollout_cfg.get("use_tinygsm_format", model_family in {"sflm", "sflm_mdlm"})
+    )
     metrics_path = output_root / "metrics.jsonl"
 
     for round_idx in range(rounds):
@@ -448,30 +522,40 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
             prompt_id = str(record["prompt_id"])
             task = item.task
             max_new_tokens = task_max_tokens.get(task, 256)
-
-            generations = adapter.generate_with_record(
-                [record["prompt"]],
-                group_size=group_size,
-                max_new_tokens=max_new_tokens,
-                denoising_steps=int(rollout_cfg.get("denoising_steps", 128)),
-                block_length=int(rollout_cfg.get("block_length", 32)),
-                temperature=float(rollout_cfg.get("temperature", 1.0)),
-                remasking=str(rollout_cfg.get("remasking", "low_confidence")),
-                prompt_id=prompt_id,
+            prompt_text = (
+                format_prompt_for_sflm(task, record) if use_tinygsm_format else record["prompt"]
             )
+
+            gen_kwargs: dict[str, Any] = {
+                "group_size": group_size,
+                "max_new_tokens": max_new_tokens,
+                "denoising_steps": int(rollout_cfg.get("denoising_steps", 128)),
+                "temperature": float(rollout_cfg.get("temperature", 1.0)),
+                "remasking": str(rollout_cfg.get("remasking", "random")),
+                "prompt_id": prompt_id,
+            }
+            if block_length is not None:
+                gen_kwargs["block_length"] = block_length
+            elif model_family == "llada":
+                gen_kwargs["block_length"] = 32
+
+            generations = adapter.generate_with_record([prompt_text], **gen_kwargs)
 
             group_records: list[RolloutRecord] = []
             for gen_rec in generations:
                 resp_ids = gen_rec.metadata.get("response_token_ids", gen_rec.token_ids)
                 response_text = adapter.decode(resp_ids)
-                reward = float(score_response(task, response_text, record))
+                if use_tinygsm_format:
+                    reward = float(evaluate_prediction(task, response_text, record)["reward"])
+                else:
+                    reward = float(score_response(task, response_text, record))
                 task_rewards[task].append(reward)
                 group_records.append(
                     RolloutRecord(
                         round_index=round_idx,
                         prompt_id=prompt_id,
                         task=task,
-                        prompt=record["prompt"],
+                        prompt=prompt_text,
                         group_id=f"{round_idx}:{prompt_id}",
                         sample_id=gen_rec.sample_id,
                         response=response_text,
@@ -492,6 +576,9 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
             )
             all_cached.extend(cached)
 
+        all_cached = sync_and_shard_cached_samples(all_cached, rank=rank, world_size=world_size)
+        merged_rewards = gather_task_rewards(task_rewards, world_size=world_size)
+
         for epoch in range(epochs_per_round):
             epoch_metrics = run_flow_grpo_epoch(
                 adapter,
@@ -506,11 +593,12 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
             if is_main:
                 reward_summary = {
                     f"reward_{task}": float(np.mean(vals)) if vals else 0.0
-                    for task, vals in task_rewards.items()
+                    for task, vals in merged_rewards.items()
                 }
                 log_row = {
                     "round": round_idx,
                     "epoch": epoch,
+                    "world_size": world_size,
                     "elapsed_sec": round(time.time() - t0, 2),
                     **reward_summary,
                     **epoch_metrics,
@@ -523,21 +611,18 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                     f"pg={epoch_metrics['pg_loss']:.4f} "
                     f"kl={epoch_metrics['kl_loss']:.4f} "
                     f"clip={epoch_metrics['clip_fraction']:.3f} "
-                    f"rewards={reward_summary}"
+                    f"samples_per_rank={int(epoch_metrics['samples'])} "
+                    f"rewards={reward_summary}",
+                    flush=True,
                 )
 
         if is_main:
             ckpt_dir = output_root / "checkpoints" / f"round_{round_idx}"
-            if isinstance(adapter.model, DDP):
-                adapter._model = adapter.model.module
-                adapter.save_pretrained(ckpt_dir)
-                adapter._model = DDP(
-                    adapter.model,
-                    device_ids=[local_rank] if torch.cuda.is_available() else None,
-                    find_unused_parameters=False,
-                )
-            else:
-                adapter.save_pretrained(ckpt_dir)
+            adapter.save_pretrained(ckpt_dir)
+        if world_size > 1:
+            import torch.distributed as dist
+
+            dist.barrier()
 
     if world_size > 1:
         import torch.distributed as dist
@@ -554,6 +639,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the Flow-GRPO YAML config",
     )
     parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Optional override for output directory",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Validate config and datasets on CPU without loading models or GPU memory",
@@ -564,6 +655,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = load_config(args.config)
+    if args.output_dir is not None:
+        config["output_dir"] = str(args.output_dir)
     summary = validate_flow_grpo_setup(config)
     if args.dry_run:
         print(json.dumps(summary, indent=2, ensure_ascii=False))

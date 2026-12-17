@@ -182,8 +182,9 @@ class LLaDAAdapter:
     def reference_mode(self) -> Iterator[None]:
         """Temporarily disable LoRA adapters to query the frozen base reference policy."""
 
-        if hasattr(self.model, "disable_adapter"):
-            with self.model.disable_adapter():
+        raw_model = self.model.module if hasattr(self.model, "module") else self.model
+        if hasattr(raw_model, "disable_adapter"):
+            with raw_model.disable_adapter():
                 yield
         else:
             yield
@@ -257,10 +258,10 @@ class LLaDAAdapter:
                     x0 = torch.argmax(logits_with_noise, dim=-1)
 
                     if remasking == "low_confidence":
-                        probs = F.softmax(logits.to(torch.float64), dim=-1)
+                        probs = F.softmax(logits.to(torch.float32), dim=-1)
                         x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
                     elif remasking == "random":
-                        x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float64)
+                        x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
                     else:
                         raise ValueError(f"Unsupported remasking strategy: {remasking}")
 
@@ -321,6 +322,7 @@ class LLaDAAdapter:
     def save_pretrained(self, output_dir: str | Path) -> None:
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
-        self.model.save_pretrained(out)
+        raw_model = self.model.module if hasattr(self.model, "module") else self.model
+        raw_model.save_pretrained(out)
         if self._tokenizer is not None:
             self._tokenizer.save_pretrained(out)

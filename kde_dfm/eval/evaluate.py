@@ -14,6 +14,7 @@ import argparse
 import ast
 import json
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -228,10 +229,22 @@ def select_case_study_examples(
 
 
 def write_summary_markdown(metrics: dict[str, Any], path: Path) -> None:
+    adapter_note = (
+        f" + adapter `{metrics['model']['adapter_path']}`"
+        if metrics["model"].get("adapter_path")
+        else ""
+    )
+    world_size = int(metrics["runtime"].get("world_size", 1))
+    title = (
+        "# S-FLM Flow-GRPO Evaluation Report"
+        if metrics["model"].get("adapter_path")
+        else "# S-FLM Baseline Evaluation Report"
+    )
     lines = [
-        "# S-FLM Baseline Evaluation Report",
+        title,
         "",
-        f"- **Model**: `{metrics['model']['checkpoint']}` ({metrics['model']['dtype']}, `{metrics['model']['device']}`)",
+        f"- **Model**: `{metrics['model']['checkpoint']}`{adapter_note} "
+        f"({metrics['model']['dtype']}, `{metrics['model']['gpu_name']}` x {world_size})",
         f"- **Sampling**: `denoising_steps={metrics['sampling']['denoising_steps']}`, "
         f"`max_new_tokens={metrics['sampling']['max_new_tokens']}`, "
         f"`remasking={metrics['sampling']['remasking']}`, `batch_size={metrics['sampling']['batch_size']}`",
@@ -298,21 +311,44 @@ def write_case_study_markdown(cases: list[dict[str, Any]], path: Path) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _init_eval_distributed() -> tuple[int, int, int]:
+    if "RANK" not in os.environ or "WORLD_SIZE" not in os.environ:
+        return 0, 1, 0
+
+    import torch
+    import torch.distributed as dist
+
+    rank = int(os.environ["RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    if not dist.is_initialized():
+        dist.init_process_group(backend=backend)
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+    return rank, world_size, local_rank
+
+
 def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     import torch
 
-    t_start = time.time()
-    torch.manual_seed(int(config.get("seed", 42)))
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
+    rank, world_size, local_rank = _init_eval_distributed()
+    is_main = rank == 0
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = str(config.get("torch_dtype", "bfloat16" if device == "cuda" else "float32"))
+    t_start = time.time()
+    torch.manual_seed(int(config.get("seed", 42)) + rank)
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats(local_rank)
+
+    device = f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu"
+    dtype = str(config.get("torch_dtype", "bfloat16" if torch.cuda.is_available() else "float32"))
     checkpoint = str(config.get("checkpoint", "checkpoints/base/sflm/tinygsm/mdlm.ckpt"))
+    adapter_path = config.get("adapter_path", None)
     data_dir = Path(config.get("data_dir", DEFAULT_DATA_DIR))
     split = str(config.get("split", "test"))
     output_dir = Path(config.get("output_dir", "runs/eval_sflm_baseline"))
-    output_dir.mkdir(parents=True, exist_ok=True)
+    if is_main:
+        output_dir.mkdir(parents=True, exist_ok=True)
 
     benchmarks = tuple(config.get("benchmarks", TASK_ORDER))
     samples_per_task = int(config.get("samples_per_task", 50))
@@ -321,7 +357,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     max_new_tokens = int(config.get("max_new_tokens", 192))
     block_length = config.get("block_length", None)
     temperature = float(config.get("temperature", 0.0))
-    remasking = str(config.get("remasking", "low_confidence"))
+    remasking = str(config.get("remasking", "random"))
     pass_k_prompts = int(config.get("pass_at_k_prompts", 10))
     pass_k_samples = int(config.get("pass_at_k_samples", 4))
     case_study_count = int(config.get("case_study_count", 20))
@@ -331,6 +367,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     adapter = SFLMMDLMAdapter(
         SFLMConfig(
             checkpoint=checkpoint,
+            adapter_path=adapter_path,
             lora_enabled=False,
             torch_dtype=dtype,
             device=device,
@@ -339,7 +376,13 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     t_load = time.time()
     adapter.load()
     load_sec = time.time() - t_load
-    print(f"[S-FLM] Loaded {checkpoint} on {device} ({dtype}) in {load_sec:.2f}s", flush=True)
+    if is_main:
+        adapter_info = f" + adapter={adapter_path}" if adapter_path else ""
+        print(
+            f"[S-FLM] Loaded {checkpoint}{adapter_info} on {device} ({dtype}, world_size={world_size}) "
+            f"in {load_sec:.2f}s",
+            flush=True,
+        )
 
     all_predictions: list[dict[str, Any]] = []
     predictions_by_task: dict[str, list[dict[str, Any]]] = {}
@@ -348,11 +391,15 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     for task in benchmarks:
         pool = pools[task]
         subset = pool[:samples_per_task] if samples_per_task > 0 else pool
-        task_preds: list[dict[str, Any]] = []
+        indexed_subset = list(enumerate(subset))
+        rank_subset = indexed_subset[rank::world_size]
+        local_task_preds: list[tuple[int, dict[str, Any]]] = []
         t_task = time.time()
 
-        for start in range(0, len(subset), batch_size):
-            batch_records = subset[start : start + batch_size]
+        for start in range(0, len(rank_subset), batch_size):
+            batch_pairs = rank_subset[start : start + batch_size]
+            batch_indices = [idx for idx, _ in batch_pairs]
+            batch_records = [rec for _, rec in batch_pairs]
             batch_prompts = [format_prompt_for_sflm(task, r) for r in batch_records]
             outputs = adapter.generate_batch(
                 batch_prompts,
@@ -362,7 +409,9 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
                 temperature=temperature,
                 remasking=remasking,
             )
-            for rec, prompt_used, out in zip(batch_records, batch_prompts, outputs):
+            for orig_idx, rec, prompt_used, out in zip(
+                batch_indices, batch_records, batch_prompts, outputs
+            ):
                 scored = evaluate_prediction(task, out["response_text"], rec)
                 ref_display = (
                     rec.get("reference")
@@ -378,16 +427,14 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
                     "reference_display": str(ref_display),
                     **scored,
                 }
-                task_preds.append(pred_row)
-                all_predictions.append(pred_row)
+                local_task_preds.append((orig_idx, pred_row))
 
-        task_elapsed = time.time() - t_task
-
-        # Stochastic pass@k on a subset of prompts
-        pass4_scores: list[float] = []
-        stoch_p1_scores: list[float] = []
+        # Stochastic pass@k on a subset of prompts (also sharded across GPUs)
+        local_pass4: list[float] = []
+        local_stoch_p1: list[float] = []
         if pass_k_prompts > 0 and pass_k_samples >= 4:
-            for rec in subset[:pass_k_prompts]:
+            pk_slice = subset[:pass_k_prompts][rank::world_size]
+            for rec in pk_slice:
                 prompt_used = format_prompt_for_sflm(task, rec)
                 stoch_outs = adapter.generate_batch(
                     [prompt_used] * pass_k_samples,
@@ -401,9 +448,30 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
                     int(evaluate_prediction(task, o["response_text"], rec)["reward"] >= 1.0)
                     for o in stoch_outs
                 )
-                pass4_scores.append(pass_at_k(pass_k_samples, correct_cnt, 4))
-                stoch_p1_scores.append(pass_at_k(pass_k_samples, correct_cnt, 1))
+                local_pass4.append(pass_at_k(pass_k_samples, correct_cnt, 4))
+                local_stoch_p1.append(pass_at_k(pass_k_samples, correct_cnt, 1))
 
+        if world_size > 1:
+            import torch.distributed as dist
+
+            gathered_preds: list[list[tuple[int, dict[str, Any]]]] = [None] * world_size  # type: ignore[list-item]
+            gathered_p4: list[list[float]] = [None] * world_size  # type: ignore[list-item]
+            gathered_sp1: list[list[float]] = [None] * world_size  # type: ignore[list-item]
+            dist.all_gather_object(gathered_preds, local_task_preds)
+            dist.all_gather_object(gathered_p4, local_pass4)
+            dist.all_gather_object(gathered_sp1, local_stoch_p1)
+            merged_pairs = [pair for shard in gathered_preds for pair in shard]
+            merged_pairs.sort(key=lambda pair: pair[0])
+            task_preds = [row for _, row in merged_pairs]
+            pass4_scores = [v for shard in gathered_p4 for v in shard]
+            stoch_p1_scores = [v for shard in gathered_sp1 for v in shard]
+        else:
+            task_preds = [row for _, row in local_task_preds]
+            pass4_scores = local_pass4
+            stoch_p1_scores = local_stoch_p1
+
+        task_elapsed = time.time() - t_task
+        all_predictions.extend(task_preds)
         predictions_by_task[task] = task_preds
         n = len(task_preds)
         avg_tokens = float(np.mean([p["response_token_count"] for p in task_preds])) if n else 0.0
@@ -422,16 +490,19 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             "throughput_tok_per_sec": round((avg_tokens * n) / max(task_elapsed, 1e-6), 1),
         }
         task_metrics[task] = tm
-        print(
-            f"[{task}] N={n} | pass@1={tm['pass_at_1']:.4f} "
-            f"(text={tm['text_pass_at_1']:.4f}, code={tm['code_exec_pass_at_1']:.4f}) | "
-            f"pass@4={tm['pass_at_4']} | fmt={tm['format_valid_rate']:.3f} | "
-            f"{tm['elapsed_sec']}s",
-            flush=True,
-        )
+        if is_main:
+            print(
+                f"[{task}] N={n} | pass@1={tm['pass_at_1']:.4f} "
+                f"(text={tm['text_pass_at_1']:.4f}, code={tm['code_exec_pass_at_1']:.4f}) | "
+                f"pass@4={tm['pass_at_4']} | fmt={tm['format_valid_rate']:.3f} | "
+                f"{tm['elapsed_sec']}s",
+                flush=True,
+            )
 
     peak_vram_mb = (
-        float(torch.cuda.max_memory_allocated() / 1e6) if torch.cuda.is_available() else 0.0
+        float(torch.cuda.max_memory_allocated(local_rank) / 1e6)
+        if torch.cuda.is_available()
+        else 0.0
     )
     total_sec = time.time() - t_start
 
@@ -459,8 +530,9 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
         "model": {
             "family": "sflm_mdlm",
             "checkpoint": checkpoint,
+            "adapter_path": str(adapter_path) if adapter_path else None,
             "device": device,
-            "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+            "gpu_name": torch.cuda.get_device_name(local_rank) if torch.cuda.is_available() else "cpu",
             "dtype": dtype,
         },
         "sampling": {
@@ -470,11 +542,13 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             "denoising_steps": denoising_steps,
             "max_new_tokens": max_new_tokens,
             "block_length": block_length,
+            "temperature": temperature,
             "remasking": remasking,
             "pass_at_k_prompts": pass_k_prompts,
             "pass_at_k_samples": pass_k_samples,
         },
         "runtime": {
+            "world_size": world_size,
             "load_sec": round(load_sec, 2),
             "total_sec": round(total_sec, 2),
             "peak_vram_mb": round(peak_vram_mb, 1),
@@ -483,17 +557,25 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
         "overall": overall,
     }
 
-    (output_dir / "metrics.json").write_text(
-        json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    write_summary_markdown(report, output_dir / "summary.md")
-    save_jsonl(output_dir / "predictions.jsonl", all_predictions)
+    if is_main:
+        (output_dir / "metrics.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        write_summary_markdown(report, output_dir / "summary.md")
+        save_jsonl(output_dir / "predictions.jsonl", all_predictions)
 
-    cases = select_case_study_examples(predictions_by_task, total_cases=case_study_count)
-    save_jsonl(output_dir / "case_study_20.jsonl", cases)
-    write_case_study_markdown(cases, output_dir / "case_study_20.md")
+        cases = select_case_study_examples(predictions_by_task, total_cases=case_study_count)
+        save_jsonl(output_dir / "case_study_20.jsonl", cases)
+        write_case_study_markdown(cases, output_dir / "case_study_20.md")
 
-    print(f"\nSaved evaluation report to: {output_dir}", flush=True)
+        print(f"\nSaved evaluation report to: {output_dir}", flush=True)
+
+    if world_size > 1:
+        import torch.distributed as dist
+
+        dist.barrier()
+        dist.destroy_process_group()
+
     return report
 
 
@@ -505,10 +587,15 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("configs/eval/default.yaml"),
         help="Evaluation YAML config",
     )
+    parser.add_argument("--checkpoint", type=Path, default=None)
+    parser.add_argument("--adapter-path", type=Path, default=None)
+    parser.add_argument("--split", type=str, default=None)
     parser.add_argument("--samples-per-task", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--denoising-steps", type=int, default=None)
     parser.add_argument("--max-new-tokens", type=int, default=None)
+    parser.add_argument("--temperature", type=float, default=None)
+    parser.add_argument("--remasking", type=str, default=None)
     parser.add_argument("--pass-at-k-prompts", type=int, default=None)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
@@ -517,6 +604,12 @@ def main(argv: list[str] | None = None) -> int:
     with args.config.open("r", encoding="utf-8") as handle:
         config = yaml.safe_load(handle)
 
+    if args.checkpoint is not None:
+        config["checkpoint"] = str(args.checkpoint)
+    if args.adapter_path is not None:
+        config["adapter_path"] = str(args.adapter_path)
+    if args.split is not None:
+        config["split"] = args.split
     if args.samples_per_task is not None:
         config["samples_per_task"] = args.samples_per_task
     if args.batch_size is not None:
@@ -525,6 +618,10 @@ def main(argv: list[str] | None = None) -> int:
         config["denoising_steps"] = args.denoising_steps
     if args.max_new_tokens is not None:
         config["max_new_tokens"] = args.max_new_tokens
+    if args.temperature is not None:
+        config["temperature"] = args.temperature
+    if args.remasking is not None:
+        config["remasking"] = args.remasking
     if args.pass_at_k_prompts is not None:
         config["pass_at_k_prompts"] = args.pass_at_k_prompts
     if args.output_dir is not None:
