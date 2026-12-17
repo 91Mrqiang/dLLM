@@ -358,6 +358,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     block_length = config.get("block_length", None)
     temperature = float(config.get("temperature", 0.0))
     remasking = str(config.get("remasking", "random"))
+    use_tinygsm_format = bool(config.get("use_tinygsm_format", True))
     pass_k_prompts = int(config.get("pass_at_k_prompts", 10))
     pass_k_samples = int(config.get("pass_at_k_samples", 4))
     case_study_count = int(config.get("case_study_count", 20))
@@ -400,7 +401,10 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             batch_pairs = rank_subset[start : start + batch_size]
             batch_indices = [idx for idx, _ in batch_pairs]
             batch_records = [rec for _, rec in batch_pairs]
-            batch_prompts = [format_prompt_for_sflm(task, r) for r in batch_records]
+            batch_prompts = [
+                format_prompt_for_sflm(task, r) if use_tinygsm_format else str(r["prompt"])
+                for r in batch_records
+            ]
             outputs = adapter.generate_batch(
                 batch_prompts,
                 max_new_tokens=max_new_tokens,
@@ -435,7 +439,9 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
         if pass_k_prompts > 0 and pass_k_samples >= 4:
             pk_slice = subset[:pass_k_prompts][rank::world_size]
             for rec in pk_slice:
-                prompt_used = format_prompt_for_sflm(task, rec)
+                prompt_used = (
+                    format_prompt_for_sflm(task, rec) if use_tinygsm_format else str(rec["prompt"])
+                )
                 stoch_outs = adapter.generate_batch(
                     [prompt_used] * pass_k_samples,
                     max_new_tokens=max_new_tokens,
@@ -544,6 +550,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             "block_length": block_length,
             "temperature": temperature,
             "remasking": remasking,
+            "use_tinygsm_format": use_tinygsm_format,
             "pass_at_k_prompts": pass_k_prompts,
             "pass_at_k_samples": pass_k_samples,
         },
@@ -584,7 +591,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("configs/eval/default.yaml"),
+        default=Path("configs/eval/sflm_sft_a30.yaml"),
         help="Evaluation YAML config",
     )
     parser.add_argument("--checkpoint", type=Path, default=None)
@@ -596,6 +603,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-new-tokens", type=int, default=None)
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--remasking", type=str, default=None)
+    parser.add_argument("--use-tinygsm-format", dest="use_tinygsm_format", action="store_true", default=None)
+    parser.add_argument("--no-tinygsm-format", dest="use_tinygsm_format", action="store_false")
     parser.add_argument("--pass-at-k-prompts", type=int, default=None)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
@@ -622,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
         config["temperature"] = args.temperature
     if args.remasking is not None:
         config["remasking"] = args.remasking
+    if args.use_tinygsm_format is not None:
+        config["use_tinygsm_format"] = args.use_tinygsm_format
     if args.pass_at_k_prompts is not None:
         config["pass_at_k_prompts"] = args.pass_at_k_prompts
     if args.output_dir is not None:

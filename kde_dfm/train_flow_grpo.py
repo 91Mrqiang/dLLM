@@ -8,11 +8,11 @@ Examples (do NOT run full training on low-VRAM GPUs like RTX 3050):
     # Dry-run config & dataset verification (CPU-only, safe anywhere):
     python -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_llada.yaml --dry-run
 
-    # Single-GPU S-FLM baseline Flow-GRPO:
-    python -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_sflm.yaml
+    # 4x A30 S-FLM (post-SFT) Flow-GRPO:
+    torchrun --nproc_per_node=4 -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_sflm_sft.yaml
 
-    # Multi-GPU DDP LLaDA-8B Flow-GRPO:
-    torchrun --nproc_per_node=2 -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_llada.yaml
+    # 4x A30 LLaDA-8B Flow-GRPO:
+    torchrun --nproc_per_node=4 -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_llada.yaml
 """
 
 from __future__ import annotations
@@ -642,6 +642,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the Flow-GRPO YAML config",
     )
     parser.add_argument(
+        "--model-path",
+        type=Path,
+        default=None,
+        help="Optional override for model.name_or_path (e.g. an SFT checkpoint directory)",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=None,
@@ -658,6 +664,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = load_config(args.config)
+    if args.model_path is not None:
+        config["model"]["name_or_path"] = str(args.model_path)
     if args.output_dir is not None:
         config["output_dir"] = str(args.output_dir)
     summary = validate_flow_grpo_setup(config)

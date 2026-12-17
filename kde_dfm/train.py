@@ -34,6 +34,11 @@ def validate_config(config: dict[str, Any]) -> None:
 
 
 def train(config: dict[str, Any]) -> None:
+    if "data" in config and "objective" not in config:
+        from .train_sft import train_sft
+
+        train_sft(config)
+        return
     validate_config(config)
     variant = str(config.get("objective", {}).get("variant", "kde_ce")).lower()
     if variant == "flow_grpo":
@@ -43,7 +48,7 @@ def train(config: dict[str, Any]) -> None:
         return
     raise NotImplementedError(
         f"Training entry for variant '{variant}' is not wired yet. "
-        "Use `objective.variant: flow_grpo` or run `python -m kde_dfm.train_flow_grpo`."
+        "Use `python -m kde_dfm.train_sft` or `python -m kde_dfm.train_flow_grpo`."
     )
 
 

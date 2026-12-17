@@ -1,10 +1,10 @@
 seed: 42
-run_name: flow_grpo_sflm_4xa30
-output_dir: runs/flow_grpo_sflm_4xa30
+run_name: flow_grpo_sflm_sft_4xa30
+output_dir: runs/flow_grpo_sflm_sft_4xa30
 
 model:
   family: sflm_mdlm
-  name_or_path: checkpoints/base/sflm/tinygsm/mdlm.ckpt
+  name_or_path: runs/sft_sflm_4xa30/checkpoints/best
   tokenizer_name: HuggingFaceTB/SmolLM-135M
   quantization: none
   torch_dtype: bfloat16
@@ -16,8 +16,8 @@ model:
     dropout: 0.05
 
 mixture:
-  version: mixture_v1.0
-  data_dir: data/mixture_v1.0
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
   tasks:
     - name: gsm8k
       samples_per_round: 100
@@ -27,7 +27,7 @@ mixture:
       max_new_tokens: 256
     - name: countdown
       samples_per_round: 100
-      max_new_tokens: 256
+      max_new_tokens: 192
     - name: sudoku
       samples_per_round: 100
       max_new_tokens: 256
@@ -37,8 +37,8 @@ rollouts:
   denoising_steps: 128
   block_length: null
   temperature: 1.0
-  remasking: random
-  use_tinygsm_format: true
+  remasking: low_confidence
+  use_tinygsm_format: false
 
 objective:
   variant: flow_grpo
@@ -69,5 +69,5 @@ evaluation:
   size: 200
   denoising_steps: 128
   block_length: null
-  temperature: 0.7
-  remasking: random
+  temperature: 0.0
+  remasking: low_confidence

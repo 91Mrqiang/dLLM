@@ -1,71 +1,132 @@
-# dLLM
-KDE on dLLM — KDE 加权的离散流匹配 / 掩码扩散语言模型后训练。
+# KDE-DFM (`dLLM`)
 
-本仓库实现 **KDE 加权的离散流匹配 / 掩码扩散语言模型后训练** 研究骨架。
+KDE 加权的离散流匹配 / 掩码扩散语言模型（dLLM / MDLM）后训练实验代码库，面向四任务推理基准（**GSM8K**、**MATH500**、**Countdown**、**Sudoku**），支持 **Masked Diffusion SFT 冷启动**、**Flow-GRPO 基线** 与 **KDE-CE 目标模块**。
 
-## 研究目标（按实验方案）
+---
 
-对每个 prompt 采样 `G` 条 rollout，并利用同组终态和奖励构造去噪目标：
+## 一、研究框架
 
-1. 在可见 token 上计算归一化 Hamming 距离/核；
-2. 用组内标准化奖励得到 advantage `A_i`；
-3. 计算 `alpha_i = softmax(log K_i + beta * A_i)`；
-4. 将 `sum_i alpha_i * delta(y_i)` 作为 clean 数据后验估计；
-5. 只在 masked token 位置计算 KDE-CE，并按需加入 KL 正则项；
-6. 与 SFT、RFT、RWR（无核）、Flow-GRPO 做四任务对照和消融。
+对每个 prompt 采样 $G$ 条 rollout 终态与奖励 $\{(y_i, r_i)\}_{i=1}^G$，在可见位置上用离散核构造后验软标签，仅在 masked 位置做监督更新：
 
-两个重要极限：`h -> 0` 退化为自身一热标签；`h -> infinity` 退化为 RWR。`beta = 0` 时退化为纯一致性蒸馏。
+1. **离散核**：在可见位置计算归一化 Hamming 核 $K_i$（[kernels.py](kde_dfm/targets/kernels.py)）；
+2. **组内优势**：$A_i = \mathrm{clip}\!\left(\frac{r_i - \bar r}{\mathrm{std}(r) + \varepsilon}, -c, c\right)$（[kde.py](kde_dfm/targets/kde.py)）；
+3. **KDE 权重与软标签**：$\alpha_i = \mathrm{softmax}(\log K_i + \beta A_i)$，$\hat p = \sum_i \alpha_i \delta_{y_i}$，经平滑后仅在 masked 位置计算损失（[loss.py](kde_dfm/targets/loss.py)）；
+4. **基线对照**：支持 **SFT**（[train_sft.py](kde_dfm/train_sft.py)）与 **Flow-GRPO**（[train_flow_grpo.py](kde_dfm/train_flow_grpo.py)、[flow_grpo.py](kde_dfm/targets/flow_grpo.py)，含 clipped PPO ratio 与 Schulman `k3` KL 正则）。
 
-## 模型说明
+---
 
-- 实验方案中的主模型仍是 **LLaDA-8B-Instruct + 4-bit NF4 QLoRA**；Dream-7B 用于跨模型验证。
-- 当前下载的 `tinygsm/mdlm.ckpt` 是 S-FLM 仓库提供的 TinyGSM MDLM 基线检查点（SmolLM-135M tokenizer，约 2.5 GiB），适合先用于数据、采样记录、目标计算和训练闭环的小规模联调，不应误称为 LLaDA-8B。
-- 检查点位置：`checkpoints/base/sflm/tinygsm/mdlm.ckpt`。
-- 当前状态：已下载并通过官方 LFS SHA256 校验，大小 `2,688,828,376` bytes（2.504 GiB）。
-- Tokenizer：`HuggingFaceTB/SmolLM-135M`；该 checkpoint 仓库不包含 tokenizer 文件，需要单独加载。
-
-## 目录
+## 二、目录结构
 
 ```text
 .
 ├── kde_dfm/
-│   ├── data/mixture.py          # 四任务等量混合与固定 seed
-│   ├── models/llada.py          # LLaDA 4-bit + LoRA 适配接口
-│   ├── models/sflm.py           # 已下载 S-FLM/MDLM 检查点适配
-│   ├── rollouts/collect.py      # G 条 rollout 采集和 JSONL 落盘
-│   ├── targets/kernels.py       # Hamming / hard / semantic 核接口
-│   ├── targets/kde.py           # advantage、alpha、KDE 后验
-│   ├── targets/loss.py          # masked KDE-CE 与归一化
-│   ├── rewards/                 # math / countdown / sudoku 奖励
-│   ├── train.py                 # 多轮采样-目标-训练入口
-│   ├── eval/evaluate.py         # greedy pass@1 / pass@k 入口
-│   └── analysis/                # Phase 0 诊断与图表
-├── configs/                     # 主实验、短 run、评测配置
-├── scripts/download_model.ps1   # 可复现下载与 SHA256 校验
-├── tests/
-├── checkpoints/                 # 大型检查点（不进 Git）
-├── artifacts/                   # 中间分析产物（不进 Git）
-├── runs/                        # 训练输出（不进 Git）
-└── logs/                        # 运行日志
+│   ├── data/
+│   │   ├── datasets.py          # 四任务 JSONL 读取与统一 reward 评分
+│   │   └── mixture.py           # 四任务等量混合采样与 manifest
+│   ├── models/
+│   │   ├── sflm.py              # S-FLM (167.9M DDiT MDLM) 适配与 LoRA/checkpoint 加载
+│   │   └── llada.py             # LLaDA-8B-Instruct (4-bit NF4 QLoRA) 与低显存采样算子
+│   ├── rewards/                 # math / countdown / sudoku 精确验证器
+│   ├── rollouts/collect.py      # 组 rollout 数据结构与 JSONL 落盘
+│   ├── targets/
+│   │   ├── flow_grpo.py         # Flow-GRPO 损失与融合 masked_sequence_log_prob
+│   │   ├── kernels.py           # Hamming / hard / semantic 核
+│   │   ├── kde.py               # advantage、log-domain alpha、KDE 后验与 ESS
+│   │   └── loss.py              # masked KDE-CE 与归一化
+│   ├── analysis/
+│   │   ├── phase0.py            # 组奖励方差与核带宽/ESS 诊断
+│   │   └── leak_free.py         # visible/target mask 互斥防泄漏校验
+│   ├── eval/evaluate.py         # 支持 4 卡 DDP 的四任务评测 + 20 例 case study 导出
+│   ├── train_sft.py             # 4 卡 DDP Masked Diffusion SFT 冷启动训练
+│   ├── train_flow_grpo.py       # 4 卡 DDP 多轮 Flow-GRPO 训练
+│   └── train.py                 # 统一训练入口
+├── configs/
+│   ├── train/
+│   │   ├── sft_sflm.yaml            # S-FLM 4xA30 全参数 Masked Diffusion SFT
+│   │   ├── flow_grpo_sflm_sft.yaml  # 基于 SFT 基座的 S-FLM 4xA30 Flow-GRPO
+│   │   ├── flow_grpo_llada.yaml     # LLaDA-8B-Instruct 4xA30 QLoRA Flow-GRPO
+│   │   └── main.yaml                # LLaDA-8B-Instruct 4xA30 KDE-CE 主配置
+│   └── eval/
+│       ├── sflm_sft_a30.yaml        # SFT 及后训练 S-FLM 4xA30 全量评测（原生格式）
+│       └── sflm_a30.yaml            # 原始 TinyGSM S-FLM 基座 4xA30 评测
+├── scripts/
+│   ├── prepare_datasets.py              # 生成基础四任务集 (mixture_v1.0)
+│   ├── prepare_sft_datasets.py          # 生成严格零泄漏 train/val/test (mixture_v1.1_sft)
+│   ├── run_sflm_sft_flow_grpo_4xa30.sh  # 4xA30 一键流程：SFT -> 评测 -> Flow-GRPO -> 评测
+│   └── download_model.ps1               # S-FLM TinyGSM 检查点下载与 SHA256 校验
+├── tests/                       # 单元测试（rewards / mixture / targets / flow_grpo / sft）
+├── checkpoints/                 # 模型权重与本地 tokenizer（不进 Git）
+├── data/                        # 数据集目录（不进 Git）
+├── runs/                        # 训练与评测输出（不进 Git）
+└── logs/                        # 服务器运行日志归档
 ```
 
-## 关键实现约定
+---
 
-- token 张量形状统一为 `[G, L]`，mask 为 `[L]` 或 `[G, L]` 的布尔张量；`True` 表示参与核/损失的位置。
-- 奖励、advantage、KDE 权重均使用 `[G]`。
-- `alpha` 在 log-domain 计算，输出前重新归一化，并记录 ESS（有效样本数）。
-- 软标签先按 `(1-epsilon) * p_hat + epsilon / |V|` 平滑，再只投影到 masked 位置。
-- 主配置与短 run 配置分开，所有随机源必须显式固定 seed。
+## 三、环境安装与数据准备
 
-## 注意事项 / 待定接口
+```bash
+# 安装可编辑包及训练依赖（PyTorch / Transformers / PEFT / BitsAndBytes / PyYAML）
+pip install -e ".[train]"
 
-- 方案中 `K_i` 的公式含 `y_k`，但未明确 `k` 是参考样本还是对组内所有样本求和。骨架默认提供“组内 pairwise KDE 密度”，同时保留 reference-conditioned 接口，便于做 A1 消融。
-- `L_KL` 的具体参考分布和 KL 方向尚未在方案中定义，当前仅预留在 `targets/loss.py`，默认由配置关闭。
-- 方案一处写“3 轮”，Pipeline 又写“2 轮训练、每轮 2 epochs”；因此提供 `configs/train/main.yaml`（3 rounds）与 `configs/train/smoke.yaml`（2 rounds）两套配置。
+# 构建严格无泄漏的 train / val / test 四任务数据集（data/mixture_v1.1_sft）
+# 需先存在 data/mixture_v1.0（若无，先运行 python scripts/prepare_datasets.py）
+python scripts/prepare_sft_datasets.py
+```
 
-## 快速检查
+`data/mixture_v1.1_sft` 切分规模（已做 `train / val / test` 严格去重隔离，`MATH` 训练集来自 `DigitalLearningGmbH/MATH-lighteval` 并剔除与 `MATH-500` 测试集重叠）：
 
-```powershell
+| 任务 | `train` | `val` | `test` |
+| --- | ---: | ---: | ---: |
+| **GSM8K** | 6,973 | 500 | 1,319 |
+| **MATH500** | 6,997 | 500 | 500 |
+| **Countdown** | 8,000 | 500 | 500 |
+| **Sudoku** | 8,000 | 500 | 500 |
+
+---
+
+## 四、4× NVIDIA A30 运行指南
+
+### 1. S-FLM（168M）路线 A：SFT 冷启动 → Flow-GRPO（快速算法验证平台）
+
+> 原始 `checkpoints/base/sflm/tinygsm/mdlm.ckpt` 仅在 TinyGSM 上预训练，直接做 RL 会触发奖励饥饿（0/3200 正奖励）；因此先在 `mixture_v1.1_sft` 上做 8 epoch 全参数 Masked Diffusion SFT 冷启动，再以 SFT `best` 权重为基座挂载 LoRA 跑 Flow-GRPO / KDE-CE。
+
+```bash
+# 一键跑完完整流程（数据检查 -> SFT -> SFT全量评测 -> Flow-GRPO -> Flow-GRPO全量评测）
+bash scripts/run_sflm_sft_flow_grpo_4xa30.sh all
+
+# 也可分阶段单独执行：
+bash scripts/run_sflm_sft_flow_grpo_4xa30.sh prepare-data
+bash scripts/run_sflm_sft_flow_grpo_4xa30.sh sft
+bash scripts/run_sflm_sft_flow_grpo_4xa30.sh eval-sft
+bash scripts/run_sflm_sft_flow_grpo_4xa30.sh flow-grpo
+bash scripts/run_sflm_sft_flow_grpo_4xa30.sh eval-flow-grpo
+```
+
+所有评测都会在输出目录下自动生成：`summary.md`、`metrics.json`、`predictions.jsonl` 以及 20 条样本的 `case_study_20.md`。
+
+### 2. LLaDA-8B-Instruct 主模型（4×A30 4-bit NF4 QLoRA）
+
+```bash
+# 配置与数据集 dry-run 校验（CPU）
+python -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_llada.yaml --dry-run
+
+# 4 卡 DDP 启动 LLaDA-8B Flow-GRPO
+torchrun --nproc_per_node=4 -m kde_dfm.train_flow_grpo \
+  --config configs/train/flow_grpo_llada.yaml \
+  --output-dir runs/flow_grpo_llada_4xa30
+```
+
+---
+
+## 五、本地快速校验
+
+```bash
+# 运行全部 16 项单元测试（含零泄漏、奖励、KDE 核、Flow-GRPO 梯度一致性与 SFT 校验）
 python -m unittest discover -s tests -v
-python -m kde_dfm.train --help
+
+# 配置 dry-run 校验（无需 GPU）
+python -m kde_dfm.train_sft --config configs/train/sft_sflm.yaml --dry-run
+python -m kde_dfm.train_flow_grpo --config configs/train/flow_grpo_sflm_sft.yaml --dry-run
+python -m kde_dfm.eval.evaluate --config configs/eval/sflm_sft_a30.yaml --dry-run
 ```

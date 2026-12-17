@@ -1,0 +1,26 @@
+seed: 42
+checkpoint: runs/sft_sflm_4xa30/checkpoints/best
+adapter_path: null
+data_dir: data/mixture_v1.1_sft
+output_dir: runs/eval_sflm_sft_a30
+torch_dtype: bfloat16
+
+benchmarks:
+  - gsm8k
+  - math500
+  - countdown
+  - sudoku
+
+split: test
+samples_per_task: 0
+batch_size: 32
+denoising_steps: 128
+max_new_tokens: 256
+block_length: null
+temperature: 0.0
+remasking: low_confidence
+use_tinygsm_format: false
+
+pass_at_k_prompts: 50
+pass_at_k_samples: 4
+case_study_count: 20

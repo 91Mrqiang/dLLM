@@ -11,15 +11,16 @@ model:
     dropout: 0.05
 
 mixture:
-  version: mixture_v1.0
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
   tasks:
     - name: gsm8k
-      train_pool: 7473
+      train_pool: 6973
       samples_per_round: 100
       eval_size: 1319
       max_new_tokens: 256
     - name: math500
-      train_pool: 500
+      train_pool: 6997
       samples_per_round: 100
       eval_size: 500
       max_new_tokens: 256
@@ -58,9 +59,9 @@ training:
   epochs_per_round: 2
   learning_rate: 1.0e-5
   per_device_batch_size: 1
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 4
   distributed: ddp
-  num_devices: 2
+  num_devices: 4
 
 evaluation:
   split: dev
