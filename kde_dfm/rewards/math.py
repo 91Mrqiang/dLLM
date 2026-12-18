@@ -26,6 +26,14 @@ def _extract_last_boxed(text: str) -> str | None:
     return None
 
 
+def _first_non_empty_line(text: str) -> str:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
 def extract_final_answer(response: str) -> str:
     """Extract the final GSM8K/MATH answer from common response formats."""
 
@@ -33,9 +41,13 @@ def extract_final_answer(response: str) -> str:
     if boxed is not None:
         return boxed
 
-    hashes = re.findall(r"####\s*(.+)", response)
+    hashes = [
+        first
+        for match in re.findall(r"####\s*(.+)", response)
+        if (first := _first_non_empty_line(match))
+    ]
     if hashes:
-        return hashes[-1].strip().splitlines()[0].strip()
+        return hashes[-1]
 
     lines = [line.strip() for line in response.strip().splitlines() if line.strip()]
     if not lines:

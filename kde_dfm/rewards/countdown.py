@@ -14,7 +14,7 @@ class CountdownExpressionError(ValueError):
 def _eval_node(node: ast.AST) -> Fraction:
     if isinstance(node, ast.Expression):
         return _eval_node(node.body)
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
         return Fraction(str(node.value))
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
         value = _eval_node(node.operand)
@@ -46,7 +46,7 @@ def numbers_used(expression: str) -> list[Fraction]:
     return [
         Fraction(str(node.value))
         for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float))
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
     ]
 
 
@@ -61,6 +61,14 @@ def countdown_reward(
         value = evaluate_expression(expression)
         used = sorted(numbers_used(expression))
         expected = sorted(Fraction(str(number)) for number in numbers)
-    except (CountdownExpressionError, SyntaxError, ValueError):
+    except (
+        CountdownExpressionError,
+        SyntaxError,
+        ValueError,
+        TypeError,
+        RecursionError,
+        ZeroDivisionError,
+        OverflowError,
+    ):
         return 0.0
     return float(value == Fraction(str(target)) and used == expected)

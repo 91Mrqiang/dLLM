@@ -9,7 +9,7 @@ EMPTY = 0
 
 
 def parse_grid(text: str) -> list[list[int]]:
-    digits = [int(char) for char in text if char.isdigit()]
+    digits = [int(char) for char in text if "0" <= char <= "9"]
     if len(digits) != SIZE * SIZE:
         raise ValueError(f"Expected {SIZE * SIZE} digits, got {len(digits)}")
     return [digits[row * SIZE : (row + 1) * SIZE] for row in range(SIZE)]

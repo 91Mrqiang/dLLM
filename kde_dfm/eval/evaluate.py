@@ -107,7 +107,7 @@ def safe_eval_tinygsm_python(code_text: str) -> str | None:
         candidate = snippet
     try:
         tree = ast.parse(candidate)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError):
         return None
 
     func_nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
@@ -321,11 +321,13 @@ def _init_eval_distributed() -> tuple[int, int, int]:
     rank = int(os.environ["RANK"])
     world_size = int(os.environ["WORLD_SIZE"])
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+    if world_size <= 1:
+        return rank, 1, local_rank
     backend = "nccl" if torch.cuda.is_available() else "gloo"
     if not dist.is_initialized():
         dist.init_process_group(backend=backend)
-    if torch.cuda.is_available():
-        torch.cuda.set_device(local_rank)
     return rank, world_size, local_rank
 
 

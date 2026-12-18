@@ -64,9 +64,14 @@ def extract_countdown_expression(response: str) -> str:
         if boxed:
             candidate = boxed[-1].strip()
         else:
-            hashes = re.findall(r"####\s*(.+)", response)
+            hashes = [
+                line.strip()
+                for match in re.findall(r"####\s*(.+)", response)
+                for line in match.splitlines()
+                if line.strip()
+            ]
             if hashes:
-                candidate = hashes[-1].strip().splitlines()[0].strip()
+                candidate = hashes[-1]
             else:
                 lines = [ln.strip() for ln in response.strip().splitlines() if ln.strip()]
                 candidate = lines[-1] if lines else ""
