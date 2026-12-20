@@ -1,6 +1,7 @@
 {
   "version": "mixture_v1.1_sft",
   "seed": 42,
+  "sudoku_format": "compact",
   "splits": {
     "gsm8k": {
       "train": 6973,

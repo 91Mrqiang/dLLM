@@ -60,8 +60,23 @@ def _norm_text(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip()).lower()
 
 
-def _format_sudoku_solution(solution: list[list[int]]) -> str:
-    return "\n".join(" ".join(str(v) for v in row) for row in solution)
+def _format_sudoku_grid(grid: list[list[int]], compact: bool = True) -> str:
+    sep = "" if compact else " "
+    return "\n".join(sep.join(str(v) for v in row) for row in grid)
+
+
+def _format_sudoku_prompt(puzzle: list[list[int]], compact: bool = True) -> str:
+    grid_text = _format_sudoku_grid(puzzle, compact=compact)
+    if compact:
+        return (
+            "Solve the 9x9 Sudoku (0=empty). Output 9 lines of 9 digits:\n"
+            f"{grid_text}\nSolution:\n"
+        )
+    return (
+        "Solve the following 9x9 Sudoku puzzle (0 denotes an empty cell). "
+        "Output the completed 9x9 grid as 81 digits (9 rows of 9 digits).\n\n"
+        f"{grid_text}\n\nSolution:"
+    )
 
 
 def _format_math_gold(solution: str, reference: str) -> str:
@@ -227,11 +242,13 @@ def prepare_sudoku_splits(
     train_size: int,
     val_size: int,
     seed: int,
+    compact: bool = True,
 ) -> dict[str, int]:
     test_rows = load_jsonl(v1_dir / "sudoku_test.jsonl")
     seen_puzzles: set[str] = set()
     for row in test_rows:
-        row["gold_response"] = _format_sudoku_solution(row["solution"])
+        row["prompt"] = _format_sudoku_prompt(row["puzzle"], compact=compact)
+        row["gold_response"] = _format_sudoku_grid(row["solution"], compact=compact)
         seen_puzzles.add("".join(str(v) for r in row["puzzle"] for v in r))
 
     rng = random.Random(seed + 2002)
@@ -249,11 +266,7 @@ def prepare_sudoku_splits(
         if key in seen_puzzles:
             continue
         seen_puzzles.add(key)
-        prompt = (
-            "Solve the following 9x9 Sudoku puzzle (0 denotes an empty cell). "
-            "Output the completed 9x9 grid as 81 digits (9 rows of 9 digits).\n\n"
-            f"{_format_grid(puzzle)}\n\nSolution:"
-        )
+        prompt = _format_sudoku_prompt(puzzle, compact=compact)
         generated.append(
             {
                 "prompt_id": f"sudoku_sft_{idx:05d}",
@@ -262,7 +275,7 @@ def prepare_sudoku_splits(
                 "puzzle": puzzle,
                 "solution": solution,
                 "num_givens": 40,
-                "gold_response": _format_sudoku_solution(solution),
+                "gold_response": _format_sudoku_grid(solution, compact=compact),
             }
         )
         idx += 1
@@ -308,13 +321,21 @@ def main() -> int:
     parser.add_argument("--val-size", type=int, default=500)
     parser.add_argument("--countdown-train", type=int, default=8000)
     parser.add_argument("--sudoku-train", type=int, default=8000)
+    parser.add_argument(
+        "--sudoku-format",
+        choices=("compact", "spaced"),
+        default="compact",
+        help="Compact 9-line format (~206 tokens total, fits S-FLM 256 RoPE) or spaced 9-line format.",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
+    compact_sudoku = args.sudoku_format == "compact"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     summary = {
         "version": "mixture_v1.1_sft",
         "seed": args.seed,
+        "sudoku_format": args.sudoku_format,
         "splits": {
             "gsm8k": prepare_gsm8k_splits(args.v1_dir, args.out_dir, args.val_size, args.seed),
             "math500": prepare_math_splits(
@@ -324,7 +345,12 @@ def main() -> int:
                 args.v1_dir, args.out_dir, args.countdown_train, args.val_size, args.seed
             ),
             "sudoku": prepare_sudoku_splits(
-                args.v1_dir, args.out_dir, args.sudoku_train, args.val_size, args.seed
+                args.v1_dir,
+                args.out_dir,
+                args.sudoku_train,
+                args.val_size,
+                args.seed,
+                compact=compact_sudoku,
             ),
         },
     }

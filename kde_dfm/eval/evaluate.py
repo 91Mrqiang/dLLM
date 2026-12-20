@@ -357,6 +357,9 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     batch_size = int(config.get("batch_size", 8))
     denoising_steps = int(config.get("denoising_steps", 64))
     max_new_tokens = int(config.get("max_new_tokens", 192))
+    task_max_new_tokens = {
+        str(k): int(v) for k, v in (config.get("task_max_new_tokens") or {}).items()
+    }
     block_length = config.get("block_length", None)
     temperature = float(config.get("temperature", 0.0))
     remasking = str(config.get("remasking", "random"))
@@ -396,6 +399,15 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
         subset = pool[:samples_per_task] if samples_per_task > 0 else pool
         indexed_subset = list(enumerate(subset))
         rank_subset = indexed_subset[rank::world_size]
+        # Length-sort per-rank shard so batches have minimal prompt padding, then restore order
+        rank_subset.sort(
+            key=lambda pair: len(
+                format_prompt_for_sflm(task, pair[1])
+                if use_tinygsm_format
+                else str(pair[1]["prompt"])
+            )
+        )
+        task_new_tokens = int(task_max_new_tokens.get(task, max_new_tokens))
         local_task_preds: list[tuple[int, dict[str, Any]]] = []
         t_task = time.time()
 
@@ -409,7 +421,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             ]
             outputs = adapter.generate_batch(
                 batch_prompts,
-                max_new_tokens=max_new_tokens,
+                max_new_tokens=task_new_tokens,
                 denoising_steps=denoising_steps,
                 block_length=block_length,
                 temperature=temperature,
@@ -446,7 +458,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
                 )
                 stoch_outs = adapter.generate_batch(
                     [prompt_used] * pass_k_samples,
-                    max_new_tokens=max_new_tokens,
+                    max_new_tokens=task_new_tokens,
                     denoising_steps=denoising_steps,
                     block_length=block_length,
                     temperature=1.0,
@@ -474,6 +486,7 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             pass4_scores = [v for shard in gathered_p4 for v in shard]
             stoch_p1_scores = [v for shard in gathered_sp1 for v in shard]
         else:
+            local_task_preds.sort(key=lambda pair: pair[0])
             task_preds = [row for _, row in local_task_preds]
             pass4_scores = local_pass4
             stoch_p1_scores = local_stoch_p1

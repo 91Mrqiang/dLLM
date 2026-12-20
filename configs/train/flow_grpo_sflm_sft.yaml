@@ -12,7 +12,7 @@ model:
   lora:
     enabled: true
     r: 32
-    alpha: 16
+    alpha: 64           # alpha/r = 2.0 (4x stronger LoRA scaling than alpha=16)
     dropout: 0.05
 
 mixture:
@@ -20,33 +20,33 @@ mixture:
   data_dir: data/mixture_v1.1_sft
   tasks:
     - name: gsm8k
-      samples_per_round: 100
-      max_new_tokens: 256
-    - name: math500
-      samples_per_round: 100
-      max_new_tokens: 256
-    - name: countdown
-      samples_per_round: 100
+      samples_per_round: 128
       max_new_tokens: 192
+    - name: math500
+      samples_per_round: 128
+      max_new_tokens: 224
+    - name: countdown
+      samples_per_round: 128
+      max_new_tokens: 64
     - name: sudoku
-      samples_per_round: 100
-      max_new_tokens: 256
+      samples_per_round: 128
+      max_new_tokens: 128
 
 rollouts:
-  group_size: 8
-  denoising_steps: 128
-  block_length: null
+  group_size: 8               # 512 prompts/round x 8 = 4,096 rollouts/round
+  denoising_steps: 64         # Fast rollouts matching 32-token semi-AR blocks
+  block_length: 32
   temperature: 1.0
   remasking: low_confidence
-  use_tinygsm_format: false
+  use_tinygsm_format: false   # Matches SFT unified prompt/answer format
 
 objective:
   variant: flow_grpo
   clip_eps: 0.2
-  lambda_kl: 0.04
+  lambda_kl: 0.02
   advantage_clip: 2.0
   advantage_std_eps: 0.05
-  num_mask_samples: 2
+  num_mask_samples: 4         # Lower-variance MC log-prob estimate per rollout
   min_mask_ratio: 0.15
   max_mask_ratio: 0.95
   time_weighting: uniform
@@ -54,12 +54,12 @@ objective:
   skip_zero_std_groups: true
 
 training:
-  rounds: 3
+  rounds: 6
   epochs_per_round: 2
-  learning_rate: 2.0e-5
+  learning_rate: 1.5e-4       # Tuned for healthy KL (~1e-3..5e-3) & active clipping
   weight_decay: 0.01
   per_device_batch_size: 1
-  gradient_accumulation_steps: 4
+  gradient_accumulation_steps: 4  # Global batch = 16 on 4x A30
   max_grad_norm: 1.0
   distributed: ddp
   num_devices: 4
@@ -68,6 +68,6 @@ evaluation:
   split: test
   size: 200
   denoising_steps: 128
-  block_length: null
+  block_length: 32
   temperature: 0.0
   remasking: low_confidence

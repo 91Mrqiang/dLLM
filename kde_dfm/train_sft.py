@@ -90,11 +90,16 @@ def collate_masked_sft_batch(
     max_seq_len: int = DEFAULT_SFLM_MAX_LENGTH,
     min_mask_ratio: float = 0.05,
     max_mask_ratio: float = 1.0,
-    eos_pad_weight: float = 0.2,
+    eos_pad_weight: float = 0.05,
+    max_eos_pad_tokens: int = 16,
     rng: np.random.Generator,
     device: str | Any,
 ):
-    """Tokenize, right-pad with EOS, and apply per-example random response masking."""
+    """Tokenize, right-pad with EOS, and apply per-example random response masking.
+
+    Trailing EOS padding loss is capped to ``max_eos_pad_tokens`` so short tasks
+    (e.g. Countdown) are never dominated by hundreds of padding EOS tokens.
+    """
 
     import torch
 
@@ -137,29 +142,32 @@ def collate_masked_sft_batch(
         masked_ids[b, : len(full)] = seq_t
 
         t = float(rng.uniform(min_mask_ratio, max_mask_ratio))
-        resp_span = padded_len - plen
-        if resp_span <= 0:
+        content_end = min(rlen, padded_len - plen)
+        if content_end <= 0:
             continue
 
-        probs = rng.random(resp_span)
+        pad_window = min(max(0, int(max_eos_pad_tokens)), max(0, padded_len - (plen + content_end)))
+        active_span = content_end + (pad_window if eos_pad_weight > 0.0 else 0)
+
+        probs = rng.random(active_span)
         m = probs < t
         # Ensure at least one content token is masked so every example contributes gradient
-        content_end = min(rlen, resp_span)
-        if content_end > 0 and not bool(m[:content_end].any()):
+        if not bool(m[:content_end].any()):
             m[int(rng.integers(0, content_end))] = True
 
         m_tensor = torch.from_numpy(m)
-        mask_bool[b, plen:padded_len] = m_tensor
-        masked_ids[b, plen:padded_len] = torch.where(
+        end_pos = plen + active_span
+        mask_bool[b, plen:end_pos] = m_tensor
+        masked_ids[b, plen:end_pos] = torch.where(
             m_tensor,
-            torch.full((resp_span,), mask_id, dtype=torch.long),
-            target_ids[b, plen:padded_len],
+            torch.full((active_span,), mask_id, dtype=torch.long),
+            target_ids[b, plen:end_pos],
         )
 
-        # Full weight on actual answer + first EOS; reduced weight on trailing EOS padding
+        # Full weight on actual answer + first EOS; capped small weight on trailing EOS padding
         token_weights[b, plen : plen + content_end] = 1.0
-        if plen + content_end < padded_len and eos_pad_weight > 0.0:
-            token_weights[b, plen + content_end : padded_len] = float(eos_pad_weight)
+        if pad_window > 0 and eos_pad_weight > 0.0:
+            token_weights[b, plen + content_end : end_pos] = float(eos_pad_weight)
 
     return (
         masked_ids.to(device, non_blocking=True),
@@ -170,7 +178,12 @@ def collate_masked_sft_batch(
 
 
 def compute_masked_sft_loss(logits, target_ids, mask_bool, token_weights):
-    """Memory-efficient weighted masked cross-entropy computed ONLY on masked positions."""
+    """Per-example normalized weighted masked CE computed ONLY on masked positions.
+
+    Normalizing within each example before averaging across the batch gives every
+    example (short Countdown vs long MATH) and every mask ratio ``t`` equal gradient
+    weight while never materializing a full ``[B, L, V]`` FP32 tensor.
+    """
 
     import torch
     import torch.nn.functional as F
@@ -182,8 +195,36 @@ def compute_masked_sft_loss(logits, target_ids, mask_bool, token_weights):
     sel_logits = logits[active].float()
     sel_targets = target_ids[active]
     sel_weights = token_weights[active]
-    per_tok_ce = F.cross_entropy(sel_logits, sel_targets, reduction="none")
-    return (per_tok_ce * sel_weights).sum() / sel_weights.sum().clamp_min(1e-8)
+    per_tok_ce = F.cross_entropy(sel_logits, sel_targets, reduction="none") * sel_weights
+
+    batch_idx = active.nonzero(as_tuple=False)[:, 0]
+    bsz = int(logits.shape[0])
+    num_per_ex = torch.zeros(bsz, device=logits.device, dtype=torch.float32)
+    den_per_ex = torch.zeros(bsz, device=logits.device, dtype=torch.float32)
+    num_per_ex.index_add_(0, batch_idx, per_tok_ce)
+    den_per_ex.index_add_(0, batch_idx, sel_weights)
+    valid_ex = den_per_ex > 0.0
+    return (num_per_ex[valid_ex] / den_per_ex[valid_ex].clamp_min(1e-8)).mean()
+
+
+def build_length_bucketed_batches(
+    examples: list[tuple[str, dict[str, Any]]],
+    batch_size: int,
+    seed: int,
+    mega_factor: int = 16,
+) -> list[list[tuple[str, dict[str, Any]]]]:
+    """Group similar-length examples into batches to cut padding waste, then shuffle batches."""
+
+    rng = random.Random(seed)
+    mega_size = max(batch_size, batch_size * mega_factor)
+    batches: list[list[tuple[str, dict[str, Any]]]] = []
+    for start in range(0, len(examples), mega_size):
+        window = list(examples[start : start + mega_size])
+        window.sort(key=lambda pair: len(str(pair[1]["prompt"])) + len(extract_gold_response(pair[0], pair[1])))
+        for b_start in range(0, len(window), batch_size):
+            batches.append(window[b_start : b_start + batch_size])
+    rng.shuffle(batches)
+    return batches
 
 
 def evaluate_val_loss_and_gen(
@@ -193,9 +234,12 @@ def evaluate_val_loss_and_gen(
     batch_size: int,
     max_seq_len: int,
     eos_pad_weight: float,
+    max_eos_pad_tokens: int,
     gen_samples_per_task: int,
     gen_steps: int,
     gen_max_new_tokens: int,
+    gen_task_max_new_tokens: dict[str, int] | None,
+    gen_block_length: int | None,
     gen_remasking: str,
     gen_temperature: float,
     rank: int,
@@ -228,6 +272,7 @@ def evaluate_val_loss_and_gen(
                 adapter,
                 max_seq_len=max_seq_len,
                 eos_pad_weight=eos_pad_weight,
+                max_eos_pad_tokens=max_eos_pad_tokens,
                 rng=rng,
                 device=adapter.device,
             )
@@ -255,14 +300,15 @@ def evaluate_val_loss_and_gen(
         local_task_hits: dict[str, list[float]] = {t: [] for t in TASK_ORDER}
         for task in TASK_ORDER:
             subset = val_pools.get(task, [])[:gen_samples_per_task][rank::world_size]
+            task_new = int((gen_task_max_new_tokens or {}).get(task, gen_max_new_tokens))
             for start in range(0, len(subset), batch_size):
                 recs = subset[start : start + batch_size]
                 prompts = [str(r["prompt"]) for r in recs]
                 outs = adapter.generate_batch(
                     prompts,
-                    max_new_tokens=gen_max_new_tokens,
+                    max_new_tokens=task_new,
                     denoising_steps=gen_steps,
-                    block_length=None,
+                    block_length=gen_block_length,
                     temperature=gen_temperature,
                     remasking=gen_remasking,
                 )
@@ -372,8 +418,9 @@ def train_sft(config: dict[str, Any]) -> None:
     weight_decay = float(train_cfg.get("weight_decay", 0.01))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
     max_seq_len = int(train_cfg.get("max_seq_len", DEFAULT_SFLM_MAX_LENGTH))
-    eos_pad_weight = float(train_cfg.get("eos_pad_weight", 0.2))
-    samples_per_task = int(data_cfg.get("samples_per_task_per_epoch", 6000))
+    eos_pad_weight = float(train_cfg.get("eos_pad_weight", 0.05))
+    max_eos_pad_tokens = int(train_cfg.get("max_eos_pad_tokens", 16))
+    samples_per_task = int(data_cfg.get("samples_per_task_per_epoch", 7000))
     use_bf16 = str(model_cfg.get("torch_dtype", "bfloat16")) == "bfloat16"
 
     optimizer = torch.optim.AdamW(
@@ -402,6 +449,7 @@ def train_sft(config: dict[str, Any]) -> None:
     metrics_path = output_root / "metrics.jsonl"
 
     best_val_loss = float("inf")
+    best_score: tuple[float, float] = (-1.0, float("-inf"))
     global_step = 0
 
     for epoch in range(epochs):
@@ -414,6 +462,9 @@ def train_sft(config: dict[str, Any]) -> None:
         if rem:
             epoch_examples.extend(epoch_examples[: world_size - rem])
         rank_examples = epoch_examples[rank::world_size]
+        epoch_batches = build_length_bucketed_batches(
+            rank_examples, batch_size=batch_size, seed=seed + epoch * 7919 + rank
+        )
 
         adapter.model.train()
         optimizer.zero_grad(set_to_none=True)
@@ -421,15 +472,15 @@ def train_sft(config: dict[str, Any]) -> None:
 
         train_loss_sum = 0.0
         train_batches = 0
-        num_micro = math.ceil(len(rank_examples) / batch_size)
+        num_micro = len(epoch_batches)
 
-        for micro_idx in range(num_micro):
-            chunk = rank_examples[micro_idx * batch_size : (micro_idx + 1) * batch_size]
+        for micro_idx, chunk in enumerate(epoch_batches):
             masked_ids, target_ids, mask_bool, weights = collate_masked_sft_batch(
                 chunk,
                 adapter,
                 max_seq_len=max_seq_len,
                 eos_pad_weight=eos_pad_weight,
+                max_eos_pad_tokens=max_eos_pad_tokens,
                 rng=rng,
                 device=adapter.device,
             )
@@ -471,15 +522,19 @@ def train_sft(config: dict[str, Any]) -> None:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
+        gen_samples = int(val_cfg.get("gen_samples_per_task", 32))
         val_metrics = evaluate_val_loss_and_gen(
             adapter,
             val_pools,
             batch_size=int(val_cfg.get("batch_size", batch_size)),
             max_seq_len=max_seq_len,
             eos_pad_weight=eos_pad_weight,
-            gen_samples_per_task=int(val_cfg.get("gen_samples_per_task", 20)),
+            max_eos_pad_tokens=max_eos_pad_tokens,
+            gen_samples_per_task=gen_samples,
             gen_steps=int(val_cfg.get("denoising_steps", 64)),
             gen_max_new_tokens=int(val_cfg.get("max_new_tokens", 192)),
+            gen_task_max_new_tokens=val_cfg.get("task_max_new_tokens", None),
+            gen_block_length=val_cfg.get("block_length", 32),
             gen_remasking=str(val_cfg.get("remasking", "low_confidence")),
             gen_temperature=float(val_cfg.get("temperature", 0.0)),
             rank=rank,
@@ -488,9 +543,18 @@ def train_sft(config: dict[str, Any]) -> None:
             use_bf16=use_bf16,
         )
 
-        is_best = val_metrics["val_loss"] < best_val_loss
-        if is_best:
+        is_best_loss = val_metrics["val_loss"] < best_val_loss
+        if is_best_loss:
             best_val_loss = val_metrics["val_loss"]
+
+        cur_score = (
+            (float(val_metrics.get("val_pass1_avg", 0.0)), -float(val_metrics["val_loss"]))
+            if gen_samples > 0
+            else (0.0, -float(val_metrics["val_loss"]))
+        )
+        is_best = cur_score > best_score
+        if is_best:
+            best_score = cur_score
 
         if is_main:
             row = {
@@ -500,6 +564,7 @@ def train_sft(config: dict[str, Any]) -> None:
                 "train_loss": avg_train_loss,
                 "elapsed_sec": round(time.time() - t0, 2),
                 "is_best": is_best,
+                "is_best_loss": is_best_loss,
                 **val_metrics,
             }
             with metrics_path.open("a", encoding="utf-8") as handle:
@@ -518,6 +583,8 @@ def train_sft(config: dict[str, Any]) -> None:
             adapter.save_pretrained(output_root / "checkpoints" / "last")
             if is_best:
                 adapter.save_pretrained(output_root / "checkpoints" / "best")
+            if is_best_loss:
+                adapter.save_pretrained(output_root / "checkpoints" / "best_loss")
 
         if world_size > 1:
             import torch.distributed as dist

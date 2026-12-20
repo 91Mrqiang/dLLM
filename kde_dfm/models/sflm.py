@@ -424,11 +424,21 @@ class SFLMMDLMAdapter:
             return []
 
         encoded = [self.encode_prompt(p) for p in prompts]
-        max_prompt_len = max(len(ids) for ids in encoded)
-        eff_new = min(int(max_new_tokens), max(1, int(max_total_length) - max_prompt_len))
-        total_len = max_prompt_len + eff_new
-        eff_block = int(block_length) if block_length is not None else eff_new
-        eff_block = max(1, min(eff_block, eff_new))
+        eos_id = int(self.tokenizer.eos_token_id or 0)
+        prompt_lens: list[int] = []
+        sample_new: list[int] = []
+        sample_ends: list[int] = []
+        for ids in encoded:
+            plen = min(len(ids), max_total_length - 1)
+            eff_new_b = min(int(max_new_tokens), max(1, int(max_total_length) - plen))
+            prompt_lens.append(plen)
+            sample_new.append(eff_new_b)
+            sample_ends.append(plen + eff_new_b)
+
+        max_eff_new = max(sample_new)
+        total_len = max(sample_ends)
+        eff_block = int(block_length) if block_length is not None else max_eff_new
+        eff_block = max(1, min(eff_block, max_eff_new))
 
         batch_size = len(prompts)
         was_training = self.model.training
@@ -437,27 +447,26 @@ class SFLMMDLMAdapter:
         with torch.no_grad():
             x = torch.full(
                 (batch_size, total_len),
-                self.mask_token_id,
+                eos_id,
                 dtype=torch.long,
                 device=self.device,
             )
-            prompt_lens: list[int] = []
-            for b, ids in enumerate(encoded):
-                plen = min(len(ids), max_total_length - 1)
-                prompt_lens.append(plen)
+            for b, (ids, plen, send) in enumerate(zip(encoded, prompt_lens, sample_ends)):
                 x[b, :plen] = torch.tensor(ids[:plen], dtype=torch.long, device=self.device)
+                x[b, plen:send] = self.mask_token_id
 
-            num_blocks = math.ceil(eff_new / eff_block)
+            num_blocks = math.ceil(max_eff_new / eff_block)
             steps_per_block = max(1, denoising_steps // num_blocks)
 
             for block_idx in range(num_blocks):
-                block_start = max_prompt_len + block_idx * eff_block
-                block_end = min(total_len, block_start + eff_block)
-                # For each sample, mask positions strictly before block_end are eligible
                 active_mask = torch.zeros_like(x, dtype=torch.bool)
-                for b, plen in enumerate(prompt_lens):
-                    start = plen if block_idx == 0 else block_start
-                    active_mask[b, start:block_end] = x[b, start:block_end] == self.mask_token_id
+                block_ends: list[int] = []
+                for b, (plen, send) in enumerate(zip(prompt_lens, sample_ends)):
+                    b_start = min(send, plen + block_idx * eff_block)
+                    b_end = min(send, plen + (block_idx + 1) * eff_block)
+                    block_ends.append(b_end)
+                    if b_end > b_start:
+                        active_mask[b, b_start:b_end] = x[b, b_start:b_end] == self.mask_token_id
                 num_transfer = _get_num_transfer_tokens(active_mask, steps_per_block)
 
                 for step in range(steps_per_block):
@@ -473,7 +482,8 @@ class SFLMMDLMAdapter:
                         x0_p = torch.rand(x0.shape, device=x.device, dtype=torch.float32)
                     del logits
 
-                    x0_p[:, block_end:] = -float("inf")
+                    for b, b_end in enumerate(block_ends):
+                        x0_p[b, b_end:] = -float("inf")
                     x0 = torch.where(mask_index, x0, x)
                     confidence = torch.where(mask_index, x0_p, -float("inf"))
 
@@ -489,8 +499,8 @@ class SFLMMDLMAdapter:
             self.model.train()
 
         results: list[dict[str, Any]] = []
-        for b, plen in enumerate(prompt_lens):
-            resp_ids = x[b, plen:].tolist()
+        for b, (plen, send) in enumerate(zip(prompt_lens, sample_ends)):
+            resp_ids = x[b, plen:send].tolist()
             results.append(
                 {
                     "prompt_length": plen,

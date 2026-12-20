@@ -15,8 +15,13 @@ split: test
 samples_per_task: 0
 batch_size: 32
 denoising_steps: 128
-max_new_tokens: 256
-block_length: null
+block_length: 32
+max_new_tokens: 192
+task_max_new_tokens:
+  gsm8k: 192
+  math500: 224
+  countdown: 64
+  sudoku: 128
 temperature: 0.0
 remasking: low_confidence
 use_tinygsm_format: false

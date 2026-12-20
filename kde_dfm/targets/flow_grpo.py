@@ -69,6 +69,8 @@ def sample_masked_inputs(
     mask_token_id: int,
     mask_ratio: float,
     generator=None,
+    *,
+    response_end: int | None = None,
 ):
     """Apply independent forward masking to response positions only.
 
@@ -78,6 +80,9 @@ def sample_masked_inputs(
         mask_token_id: Special ``[MASK]`` token ID of the diffusion model.
         mask_ratio: Target masking probability ``u in (0, 1]``.
         generator: Optional ``torch.Generator`` for deterministic masking.
+        response_end: Optional exclusive upper bound on response indices to mask
+            (e.g. index right after the first EOS token to avoid diluting gradients
+            with trailing EOS padding). Defaults to ``seq_len``.
 
     Returns:
         masked_ids: LongTensor ``[L]`` with response tokens replaced by ``mask_token_id``.
@@ -86,9 +91,12 @@ def sample_masked_inputs(
 
     torch = _require_torch()
     seq_len = int(full_token_ids.shape[0])
-    resp_len = seq_len - int(prompt_length)
+    end_idx = seq_len if response_end is None else min(seq_len, int(response_end))
+    resp_len = end_idx - int(prompt_length)
     if resp_len <= 0:
-        raise ValueError(f"Response length must be positive (seq_len={seq_len}, prompt={prompt_length})")
+        raise ValueError(
+            f"Response length must be positive (end_idx={end_idx}, prompt={prompt_length})"
+        )
 
     probs = torch.rand(resp_len, device=full_token_ids.device, generator=generator)
     resp_mask = probs < float(mask_ratio)

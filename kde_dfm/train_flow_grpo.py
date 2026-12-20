@@ -156,6 +156,27 @@ def build_flow_grpo_config(config: dict[str, Any]) -> FlowGRPOConfig:
     )
 
 
+def find_effective_response_end(
+    token_ids: list[int] | Any,
+    prompt_len: int,
+    eos_token_id: int | None,
+) -> int:
+    """Return index right after the first EOS token in the response span.
+
+    Keeping the first EOS token trains the stopping decision while excluding
+    dozens/hundreds of trailing EOS padding tokens from diluting masked log-probs.
+    """
+
+    seq_len = len(token_ids)
+    if eos_token_id is None or seq_len <= prompt_len:
+        return seq_len
+    eos_id = int(eos_token_id)
+    for pos in range(prompt_len, seq_len):
+        if int(token_ids[pos]) == eos_id:
+            return pos + 1
+    return seq_len
+
+
 def build_cached_samples(
     adapter,
     group_records: list[RolloutRecord],
@@ -163,6 +184,7 @@ def build_cached_samples(
     *,
     seed: int,
     skip_zero_std_groups: bool = True,
+    use_bf16: bool = True,
 ) -> list[CachedFlowGRPOSample]:
     """Compute group-relative advantages and cache old/reference masked log-probs."""
 
@@ -185,6 +207,10 @@ def build_cached_samples(
     gen.manual_seed(int(seed))
     rng = np.random.default_rng(int(seed))
 
+    eos_token_id = getattr(getattr(adapter, "tokenizer", None), "eos_token_id", None)
+    device_type = "cuda" if "cuda" in str(adapter.device) else "cpu"
+    autocast_enabled = bool(use_bf16 and device_type == "cuda")
+
     cached: list[CachedFlowGRPOSample] = []
     was_training = adapter.model.training
     adapter.model.eval()
@@ -195,6 +221,7 @@ def build_cached_samples(
             clean_cpu = torch.tensor(rec.token_ids, dtype=torch.long)
             if clean_cpu.numel() <= prompt_len:
                 continue
+            resp_end = find_effective_response_end(rec.token_ids, prompt_len, eos_token_id)
 
             for _ in range(flow_cfg.num_mask_samples):
                 u = float(rng.uniform(flow_cfg.min_mask_ratio, flow_cfg.max_mask_ratio))
@@ -204,24 +231,28 @@ def build_cached_samples(
                     mask_token_id=adapter.mask_token_id,
                     mask_ratio=u,
                     generator=gen,
+                    response_end=resp_end,
                 )
 
                 masked_dev = masked_cpu.to(adapter.device)
                 clean_dev = clean_cpu.to(adapter.device)
                 pos_dev = masked_pos_cpu.to(adapter.device)
 
-                old_logits = adapter.score_tokens(masked_dev)
-                old_lp = float(
-                    masked_sequence_log_prob(old_logits, clean_dev, pos_dev).item()
-                )
+                with torch.autocast(
+                    device_type=device_type, dtype=torch.bfloat16, enabled=autocast_enabled
+                ):
+                    old_logits = adapter.score_tokens(masked_dev)
+                    old_lp = float(
+                        masked_sequence_log_prob(old_logits, clean_dev, pos_dev).item()
+                    )
 
-                ref_lp: float | None = None
-                if flow_cfg.lambda_kl > 0.0:
-                    with adapter.reference_mode():
-                        ref_logits = adapter.score_tokens(masked_dev)
-                        ref_lp = float(
-                            masked_sequence_log_prob(ref_logits, clean_dev, pos_dev).item()
-                        )
+                    ref_lp: float | None = None
+                    if flow_cfg.lambda_kl > 0.0:
+                        with adapter.reference_mode():
+                            ref_logits = adapter.score_tokens(masked_dev)
+                            ref_lp = float(
+                                masked_sequence_log_prob(ref_logits, clean_dev, pos_dev).item()
+                            )
 
                 cached.append(
                     CachedFlowGRPOSample(
@@ -576,6 +607,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                 flow_cfg,
                 seed=seed + round_idx * 100_000 + item_idx * 100 + rank,
                 skip_zero_std_groups=skip_zero_std,
+                use_bf16=(config["model"].get("torch_dtype", "bfloat16") == "bfloat16"),
             )
             all_cached.extend(cached)
 

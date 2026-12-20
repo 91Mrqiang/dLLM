@@ -1,0 +1,74 @@
+seed: 42
+run_name: kde_ce_sflm_sft_4xa30
+output_dir: runs/kde_ce_sflm_sft_4xa30
+
+model:
+  family: sflm_mdlm
+  name_or_path: runs/sft_sflm_4xa30/checkpoints/best
+  tokenizer_name: HuggingFaceTB/SmolLM-135M
+  quantization: none
+  torch_dtype: bfloat16
+  mask_token_id: 49153
+  lora:
+    enabled: true
+    r: 32
+    alpha: 64
+    dropout: 0.05
+
+mixture:
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
+  tasks:
+    - name: gsm8k
+      samples_per_round: 128
+      max_new_tokens: 192
+    - name: math500
+      samples_per_round: 128
+      max_new_tokens: 224
+    - name: countdown
+      samples_per_round: 128
+      max_new_tokens: 64
+    - name: sudoku
+      samples_per_round: 128
+      max_new_tokens: 128
+
+rollouts:
+  group_size: 8               # Matches Flow-GRPO rollout budget (512 x 8 = 4,096/round)
+  denoising_steps: 64
+  block_length: 32
+  temperature: 1.0
+  remasking: low_confidence
+  use_tinygsm_format: false
+
+objective:
+  variant: kde_ce             # kde_ce | rwr | hard_kde
+  beta: 2.0                   # Advantage sharpness in softmax(log K + beta * A)
+  bandwidth: 0.2              # Normalized Hamming kernel bandwidth h
+  epsilon: 0.01               # Soft-target label smoothing
+  lambda_kl: 0.02             # Anchors KL to frozen SFT reference
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  num_mask_samples: 4
+  min_mask_ratio: 0.15
+  max_mask_ratio: 0.95
+  skip_zero_std_groups: true
+  anchor_mode: all
+
+training:
+  rounds: 6
+  epochs_per_round: 2
+  learning_rate: 1.5e-4
+  weight_decay: 0.01
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 4
+  max_grad_norm: 1.0
+  distributed: ddp
+  num_devices: 4
+
+evaluation:
+  split: test
+  size: 200
+  denoising_steps: 128
+  block_length: 32
+  temperature: 0.0
+  remasking: low_confidence

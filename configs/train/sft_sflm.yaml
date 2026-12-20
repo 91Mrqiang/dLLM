@@ -8,31 +8,38 @@ model:
   tokenizer_name: HuggingFaceTB/SmolLM-135M
   torch_dtype: bfloat16
   lora:
-    enabled: false
+    enabled: false  # Full-parameter 167.9M SFT on 4x A30
 
 data:
   version: mixture_v1.1_sft
   data_dir: data/mixture_v1.1_sft
-  samples_per_task_per_epoch: 6000
+  samples_per_task_per_epoch: 7000  # 28,000 balanced examples/epoch (4 tasks x 7,000)
 
 training:
-  epochs: 8
+  epochs: 16
   per_device_batch_size: 16
-  gradient_accumulation_steps: 2
-  learning_rate: 3.0e-4
-  min_lr_ratio: 0.1
+  gradient_accumulation_steps: 1  # global batch size = 16 * 1 * 4 = 64 on 4x A30
+  learning_rate: 5.0e-4
+  min_lr_ratio: 0.05
   warmup_ratio: 0.05
   weight_decay: 0.01
   max_grad_norm: 1.0
-  max_seq_len: 512
-  eos_pad_weight: 0.2
+  max_seq_len: 384
+  eos_pad_weight: 0.05            # Small weight capped to trailing window only
+  max_eos_pad_tokens: 16          # Prevent EOS padding from dominating short tasks
   distributed: ddp
   num_devices: 4
 
 validation:
-  batch_size: 16
-  gen_samples_per_task: 20
+  batch_size: 32
+  gen_samples_per_task: 32        # 128 held-out val prompts/epoch (sharded across 4 GPUs)
   denoising_steps: 64
+  block_length: 32                # Semi-autoregressive block diffusion (prevents early EOS collapse)
   max_new_tokens: 192
+  task_max_new_tokens:
+    gsm8k: 192
+    math500: 224
+    countdown: 64
+    sudoku: 128                   # Compact 9-line Sudoku: 117 prompt + 128 gen = 245 <= 256
   temperature: 0.0
   remasking: low_confidence
