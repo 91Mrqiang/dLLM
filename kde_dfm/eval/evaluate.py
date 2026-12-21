@@ -16,6 +16,7 @@ import json
 import math
 import os
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +107,9 @@ def safe_eval_tinygsm_python(code_text: str) -> str | None:
     else:
         candidate = snippet
     try:
-        tree = ast.parse(candidate)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(candidate)
     except (SyntaxError, ValueError, RecursionError):
         return None
 

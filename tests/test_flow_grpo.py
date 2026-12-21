@@ -271,6 +271,16 @@ class FlowGRPOTests(unittest.TestCase):
         )
         self.assertEqual(score_response("sudoku", sudoku_sol, train_pools["sudoku"][0]), 1.0)
 
+    def test_resolve_grad_accum_keeps_global_batch_invariant(self) -> None:
+        from kde_dfm.train_flow_grpo import resolve_grad_accum_steps
+
+        cfg = {"per_device_batch_size": 1, "global_batch_size": 16, "gradient_accumulation_steps": 4}
+        self.assertEqual(resolve_grad_accum_steps(cfg, world_size=1), 16)
+        self.assertEqual(resolve_grad_accum_steps(cfg, world_size=2), 8)
+        self.assertEqual(resolve_grad_accum_steps(cfg, world_size=4), 4)
+        fallback = {"per_device_batch_size": 1, "gradient_accumulation_steps": 6}
+        self.assertEqual(resolve_grad_accum_steps(fallback, world_size=1), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

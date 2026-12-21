@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import time
@@ -299,6 +300,16 @@ def sync_and_shard_cached_samples(
     return flat[rank::world_size]
 
 
+def resolve_grad_accum_steps(train_cfg: dict[str, Any], world_size: int) -> int:
+    """Keep global batch size invariant across 1-GPU and multi-GPU runs."""
+
+    per_dev = max(1, int(train_cfg.get("per_device_batch_size", 1)))
+    if train_cfg.get("global_batch_size") is not None:
+        target_global = max(1, int(train_cfg["global_batch_size"]))
+        return max(1, math.ceil(target_global / float(per_dev * max(1, world_size))))
+    return max(1, int(train_cfg.get("gradient_accumulation_steps", 8)))
+
+
 def gather_task_rewards(
     local_rewards: dict[str, list[float]],
     world_size: int,
@@ -450,6 +461,7 @@ def validate_flow_grpo_setup(config: dict[str, Any]) -> dict[str, Any]:
     flow_cfg = build_flow_grpo_config(config)
 
     per_round_prompts = sum(int(t["samples_per_round"]) for t in tasks_cfg)
+    train_cfg = config["training"]
     summary = {
         "run_name": config.get("run_name", "flow_grpo"),
         "model_family": config["model"]["family"],
@@ -457,6 +469,9 @@ def validate_flow_grpo_setup(config: dict[str, Any]) -> dict[str, Any]:
         "data_dir": str(data_dir),
         "train_pool_sizes": {k: len(v) for k, v in pools.items()},
         "rounds": rounds,
+        "epochs_per_round": int(train_cfg.get("epochs_per_round", 2)),
+        "learning_rate": float(train_cfg.get("learning_rate", 4e-5)),
+        "global_batch_size": train_cfg.get("global_batch_size"),
         "prompts_per_round": per_round_prompts,
         "group_size": group_size,
         "rollouts_per_round": per_round_prompts * group_size,
@@ -514,8 +529,16 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
 
     rounds = int(train_cfg["rounds"])
     epochs_per_round = int(train_cfg.get("epochs_per_round", 2))
-    grad_accum = int(train_cfg.get("gradient_accumulation_steps", 8))
+    grad_accum = resolve_grad_accum_steps(train_cfg, world_size)
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+    if is_main:
+        eff_global = int(train_cfg.get("per_device_batch_size", 1)) * grad_accum * world_size
+        print(
+            f"[Flow-GRPO] world_size={world_size} grad_accum={grad_accum} "
+            f"effective_global_batch={eff_global} lr={train_cfg.get('learning_rate')} "
+            f"lambda_kl={flow_cfg.lambda_kl} clip=({flow_cfg.clip_eps}, {flow_cfg.clip_eps_high or flow_cfg.clip_eps})",
+            flush=True,
+        )
     skip_zero_std = bool(config["objective"].get("skip_zero_std_groups", True))
     group_size = int(rollout_cfg["group_size"])
     raw_block_len = rollout_cfg.get("block_length", None)
@@ -550,6 +573,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
 
         all_cached: list[CachedFlowGRPOSample] = []
         task_rewards: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
+        task_uniques: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
 
         for item_idx, item in enumerate(rank_items):
             record = item.payload
@@ -600,6 +624,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                     )
                 )
 
+            task_uniques[task].append(float(len({r.response for r in group_records})))
             append_jsonl(round_rollouts_path, group_records)
             cached = build_cached_samples(
                 adapter,
@@ -613,6 +638,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
 
         all_cached = sync_and_shard_cached_samples(all_cached, rank=rank, world_size=world_size)
         merged_rewards = gather_task_rewards(task_rewards, world_size=world_size)
+        merged_uniques = gather_task_rewards(task_uniques, world_size=world_size)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -632,12 +658,18 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                     f"reward_{task}": float(np.mean(vals)) if vals else 0.0
                     for task, vals in merged_rewards.items()
                 }
+                unique_summary = {
+                    f"uniq_{task}": round(float(np.mean(vals)), 2) if vals else 0.0
+                    for task, vals in merged_uniques.items()
+                }
                 log_row = {
                     "round": round_idx,
                     "epoch": epoch,
                     "world_size": world_size,
+                    "grad_accum": grad_accum,
                     "elapsed_sec": round(time.time() - t0, 2),
                     **reward_summary,
+                    **unique_summary,
                     **epoch_metrics,
                 }
                 with metrics_path.open("a", encoding="utf-8") as handle:
@@ -648,7 +680,10 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                     f"pg={epoch_metrics['pg_loss']:.4f} "
                     f"kl={epoch_metrics['kl_loss']:.4f} "
                     f"clip={epoch_metrics['clip_fraction']:.3f} "
+                    f"ratio={epoch_metrics['mean_ratio']:.4f} "
+                    f"steps={int(epoch_metrics['steps'])} "
                     f"samples_per_rank={int(epoch_metrics['samples'])} "
+                    f"uniq={unique_summary} "
                     f"rewards={reward_summary}",
                     flush=True,
                 )

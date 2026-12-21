@@ -1,0 +1,27 @@
+{
+  "version": "mixture_v1.1_sft",
+  "seed": 42,
+  "sudoku_format": "compact",
+  "splits": {
+    "gsm8k": {
+      "train": 6973,
+      "val": 500,
+      "test": 1319
+    },
+    "math500": {
+      "train": 6997,
+      "val": 500,
+      "test": 500
+    },
+    "countdown": {
+      "train": 8000,
+      "val": 500,
+      "test": 500
+    },
+    "sudoku": {
+      "train": 8000,
+      "val": 500,
+      "test": 500
+    }
+  }
+}

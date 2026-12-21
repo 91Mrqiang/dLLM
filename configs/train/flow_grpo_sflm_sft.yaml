@@ -12,7 +12,7 @@ model:
   lora:
     enabled: true
     r: 32
-    alpha: 64           # alpha/r = 2.0 (4x stronger LoRA scaling than alpha=16)
+    alpha: 64
     dropout: 0.05
 
 mixture:
@@ -34,19 +34,20 @@ mixture:
 
 rollouts:
   group_size: 8               # 512 prompts/round x 8 = 4,096 rollouts/round
-  denoising_steps: 64         # Fast rollouts matching 32-token semi-AR blocks
+  denoising_steps: 64
   block_length: 32
   temperature: 1.0
   remasking: low_confidence
-  use_tinygsm_format: false   # Matches SFT unified prompt/answer format
+  use_tinygsm_format: false
 
 objective:
   variant: flow_grpo
-  clip_eps: 0.2
-  lambda_kl: 0.02
+  clip_eps: 0.15              # Tighter lower clip restrains negative-advantage collapse
+  clip_eps_high: 0.25         # Asymmetric upper clip (DAPO-style) encourages positive lift
+  lambda_kl: 0.05             # Stronger SFT anchor (prevents KL drift & forgetting)
   advantage_clip: 2.0
   advantage_std_eps: 0.05
-  num_mask_samples: 4         # Lower-variance MC log-prob estimate per rollout
+  num_mask_samples: 4
   min_mask_ratio: 0.15
   max_mask_ratio: 0.95
   time_weighting: uniform
@@ -56,10 +57,11 @@ objective:
 training:
   rounds: 6
   epochs_per_round: 2
-  learning_rate: 1.5e-4       # Tuned for healthy KL (~1e-3..5e-3) & active clipping
+  learning_rate: 4.0e-5       # Calibrated for kl_loss in 0.005..0.05 & clip in 0.02..0.12
   weight_decay: 0.01
   per_device_batch_size: 1
-  gradient_accumulation_steps: 4  # Global batch = 16 on 4x A30
+  global_batch_size: 16       # Invariant across 1x/4x GPU (1 GPU -> accum=16, 4 GPU -> accum=4)
+  gradient_accumulation_steps: 4
   max_grad_norm: 1.0
   distributed: ddp
   num_devices: 4

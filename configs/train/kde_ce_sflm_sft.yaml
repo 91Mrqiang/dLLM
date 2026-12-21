@@ -45,7 +45,7 @@ objective:
   beta: 2.0                   # Advantage sharpness in softmax(log K + beta * A)
   bandwidth: 0.2              # Normalized Hamming kernel bandwidth h
   epsilon: 0.01               # Soft-target label smoothing
-  lambda_kl: 0.02             # Anchors KL to frozen SFT reference
+  lambda_kl: 0.05             # Matches Flow-GRPO KL anchor to frozen SFT reference
   advantage_clip: 2.0
   advantage_std_eps: 0.05
   num_mask_samples: 4
@@ -57,9 +57,10 @@ objective:
 training:
   rounds: 6
   epochs_per_round: 2
-  learning_rate: 1.5e-4
+  learning_rate: 4.0e-5       # Matched to Flow-GRPO for apples-to-apples comparison
   weight_decay: 0.01
   per_device_batch_size: 1
+  global_batch_size: 16       # Invariant across 1x/4x GPU (1 GPU -> accum=16, 4 GPU -> accum=4)
   gradient_accumulation_steps: 4
   max_grad_norm: 1.0
   distributed: ddp

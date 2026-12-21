@@ -44,6 +44,7 @@ from .train_flow_grpo import (
     gather_task_rewards,
     init_distributed,
     load_config,
+    resolve_grad_accum_steps,
     seed_everything,
     sync_and_shard_cached_samples,
 )
@@ -420,7 +421,7 @@ def train_kde(config: dict[str, Any]) -> None:
 
     rounds = int(train_cfg["rounds"])
     epochs_per_round = int(train_cfg.get("epochs_per_round", 2))
-    grad_accum = int(train_cfg.get("gradient_accumulation_steps", 4))
+    grad_accum = resolve_grad_accum_steps(train_cfg, world_size)
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
     group_size = int(rollout_cfg["group_size"])
     raw_block_len = rollout_cfg.get("block_length", 32)
@@ -452,6 +453,7 @@ def train_kde(config: dict[str, Any]) -> None:
 
         all_cached: list[CachedKDESample] = []
         task_rewards: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
+        task_uniques: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
 
         for item_idx, item in enumerate(rank_items):
             record = item.payload
@@ -502,6 +504,7 @@ def train_kde(config: dict[str, Any]) -> None:
                     )
                 )
 
+            task_uniques[task].append(float(len({r.response for r in group_records})))
             append_jsonl(round_rollouts_path, group_records)
             cached = build_cached_kde_samples(
                 adapter,
@@ -513,6 +516,7 @@ def train_kde(config: dict[str, Any]) -> None:
 
         all_cached = sync_and_shard_cached_samples(all_cached, rank=rank, world_size=world_size)
         merged_rewards = gather_task_rewards(task_rewards, world_size=world_size)
+        merged_uniques = gather_task_rewards(task_uniques, world_size=world_size)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -532,12 +536,18 @@ def train_kde(config: dict[str, Any]) -> None:
                     f"reward_{task}": float(np.mean(vals)) if vals else 0.0
                     for task, vals in merged_rewards.items()
                 }
+                unique_summary = {
+                    f"uniq_{task}": round(float(np.mean(vals)), 2) if vals else 0.0
+                    for task, vals in merged_uniques.items()
+                }
                 log_row = {
                     "round": round_idx,
                     "epoch": epoch,
                     "world_size": world_size,
+                    "grad_accum": grad_accum,
                     "elapsed_sec": round(time.time() - t0, 2),
                     **reward_summary,
+                    **unique_summary,
                     **epoch_metrics,
                 }
                 with metrics_path.open("a", encoding="utf-8") as handle:
@@ -548,7 +558,8 @@ def train_kde(config: dict[str, Any]) -> None:
                     f"ce={epoch_metrics['kde_ce_loss']:.4f} "
                     f"kl={epoch_metrics['kl_loss']:.4f} "
                     f"ess={epoch_metrics['mean_ess']:.2f} "
-                    f"samples_per_rank={int(epoch_metrics['samples'])} "
+                    f"steps={int(epoch_metrics['steps'])} "
+                    f"uniq={unique_summary} "
                     f"rewards={reward_summary}",
                     flush=True,
                 )
