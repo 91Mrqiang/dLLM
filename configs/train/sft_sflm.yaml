@@ -1,6 +1,6 @@
 seed: 42
-run_name: sft_sflm_4xa30
-output_dir: runs/sft_sflm_4xa30
+run_name: sft_sflm_a800
+output_dir: runs/sft_sflm_a800
 
 model:
   family: sflm_mdlm
@@ -8,7 +8,7 @@ model:
   tokenizer_name: HuggingFaceTB/SmolLM-135M
   torch_dtype: bfloat16
   lora:
-    enabled: false  # Full-parameter 167.9M SFT on 4x A30
+    enabled: false  # Full-parameter 167.9M SFT on 1x A800 (80 GB)
 
 data:
   version: mixture_v1.1_sft
@@ -17,29 +17,29 @@ data:
 
 training:
   epochs: 16
-  per_device_batch_size: 16
-  gradient_accumulation_steps: 1  # global batch size = 16 * 1 * 4 = 64 on 4x A30
+  per_device_batch_size: 64         # Saturates A800 80GB (~12 GB VRAM, ~2-3x faster)
+  gradient_accumulation_steps: 1    # Global batch size = 64
   learning_rate: 5.0e-4
   min_lr_ratio: 0.05
   warmup_ratio: 0.05
   weight_decay: 0.01
   max_grad_norm: 1.0
   max_seq_len: 384
-  eos_pad_weight: 0.05            # Small weight capped to trailing window only
-  max_eos_pad_tokens: 16          # Prevent EOS padding from dominating short tasks
-  distributed: ddp
-  num_devices: 4
+  eos_pad_weight: 0.05
+  max_eos_pad_tokens: 16
+  distributed: none
+  num_devices: 1
 
 validation:
-  batch_size: 32
-  gen_samples_per_task: 32        # 128 held-out val prompts/epoch (sharded across 4 GPUs)
+  batch_size: 64
+  gen_samples_per_task: 32          # 128 held-out val prompts/epoch
   denoising_steps: 64
-  block_length: 32                # Semi-autoregressive block diffusion (prevents early EOS collapse)
+  block_length: 32
   max_new_tokens: 192
   task_max_new_tokens:
     gsm8k: 192
     math500: 224
     countdown: 64
-    sudoku: 128                   # Compact 9-line Sudoku: 117 prompt + 128 gen = 245 <= 256
+    sudoku: 128                     # Compact 9-line Sudoku: 117 prompt + 128 gen = 245 <= 256
   temperature: 0.0
   remasking: low_confidence

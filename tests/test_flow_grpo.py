@@ -281,6 +281,49 @@ class FlowGRPOTests(unittest.TestCase):
         fallback = {"per_device_batch_size": 1, "gradient_accumulation_steps": 6}
         self.assertEqual(resolve_grad_accum_steps(fallback, world_size=1), 6)
 
+    def test_collect_group_generations_batched_prompts(self) -> None:
+        from types import SimpleNamespace
+        from kde_dfm.train_flow_grpo import collect_group_generations
+
+        class _BatchedAdapter:
+            def generate_batch(self, prompts, **kwargs):
+                out = []
+                for idx, p in enumerate(prompts):
+                    plen = len(p.split())
+                    resp = [10 + idx, 20 + idx]
+                    out.append(
+                        {
+                            "prompt_length": plen,
+                            "prompt_token_ids": list(range(plen)),
+                            "token_ids": list(range(plen)) + resp,
+                            "response_token_ids": resp,
+                            "response_text": "ok",
+                        }
+                    )
+                return out
+
+        items = [
+            (0, SimpleNamespace(payload={"prompt_id": "p0"}), "a b"),
+            (1, SimpleNamespace(payload={"prompt_id": "p1"}), "a b c"),
+        ]
+        grouped = collect_group_generations(
+            _BatchedAdapter(),
+            items,
+            group_size=3,
+            max_new_tokens=8,
+            denoising_steps=4,
+            block_length=4,
+            temperature=1.0,
+            remasking="low_confidence",
+            model_family="sflm_mdlm",
+        )
+        self.assertEqual(len(grouped), 2)
+        self.assertEqual(len(grouped[0]), 3)
+        self.assertEqual(len(grouped[1]), 3)
+        self.assertEqual(grouped[0][0].prompt_id, "p0")
+        self.assertEqual(grouped[1][2].prompt_id, "p1")
+        self.assertEqual(grouped[1][2].metadata["prompt_length"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

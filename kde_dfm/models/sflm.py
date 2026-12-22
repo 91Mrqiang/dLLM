@@ -504,6 +504,8 @@ class SFLMMDLMAdapter:
             results.append(
                 {
                     "prompt_length": plen,
+                    "prompt_token_ids": x[b, :plen].tolist(),
+                    "token_ids": x[b, :send].tolist(),
                     "response_token_ids": resp_ids,
                     "response_text": self.decode(resp_ids),
                 }

@@ -310,6 +310,75 @@ def resolve_grad_accum_steps(train_cfg: dict[str, Any], world_size: int) -> int:
     return max(1, int(train_cfg.get("gradient_accumulation_steps", 8)))
 
 
+def collect_group_generations(
+    adapter,
+    prompt_batch: list[tuple[int, Any, str]],
+    *,
+    group_size: int,
+    max_new_tokens: int,
+    denoising_steps: int,
+    block_length: int | None,
+    temperature: float,
+    remasking: str,
+    model_family: str,
+) -> list[list[Any]]:
+    """Generate ``group_size`` rollouts per prompt, batching across prompts on high-VRAM GPUs."""
+
+    from .models.llada import GenerationRecord
+
+    if len(prompt_batch) > 1 and hasattr(adapter, "generate_batch"):
+        flat_prompts = [p_text for _, _, p_text in prompt_batch for _ in range(group_size)]
+        outs = adapter.generate_batch(
+            flat_prompts,
+            max_new_tokens=max_new_tokens,
+            denoising_steps=denoising_steps,
+            block_length=block_length,
+            temperature=temperature,
+            remasking=remasking,
+        )
+        grouped: list[list[GenerationRecord]] = []
+        for idx, (_, item, _) in enumerate(prompt_batch):
+            prompt_id = str(item.payload["prompt_id"])
+            slice_outs = outs[idx * group_size : (idx + 1) * group_size]
+            recs: list[GenerationRecord] = []
+            for sample_id, out in enumerate(slice_outs):
+                plen = int(out["prompt_length"])
+                resp_ids = list(out["response_token_ids"])
+                tok_ids = list(out["token_ids"])
+                recs.append(
+                    GenerationRecord(
+                        prompt_id=prompt_id,
+                        sample_id=sample_id,
+                        token_ids=tok_ids,
+                        shared_visible_mask=[True] * plen + [False] * len(resp_ids),
+                        metadata={
+                            "prompt_length": plen,
+                            "response_token_ids": resp_ids,
+                        },
+                    )
+                )
+            grouped.append(recs)
+        return grouped
+
+    grouped_single: list[list[Any]] = []
+    for _, item, prompt_text in prompt_batch:
+        prompt_id = str(item.payload["prompt_id"])
+        gen_kwargs: dict[str, Any] = {
+            "group_size": group_size,
+            "max_new_tokens": max_new_tokens,
+            "denoising_steps": denoising_steps,
+            "temperature": temperature,
+            "remasking": remasking,
+            "prompt_id": prompt_id,
+        }
+        if block_length is not None:
+            gen_kwargs["block_length"] = block_length
+        elif model_family == "llada":
+            gen_kwargs["block_length"] = 32
+        grouped_single.append(adapter.generate_with_record([prompt_text], **gen_kwargs))
+    return grouped_single
+
+
 def gather_task_rewards(
     local_rewards: dict[str, list[float]],
     world_size: int,
@@ -541,6 +610,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
         )
     skip_zero_std = bool(config["objective"].get("skip_zero_std_groups", True))
     group_size = int(rollout_cfg["group_size"])
+    rollout_prompt_batch = max(1, int(rollout_cfg.get("rollout_prompt_batch_size", 1)))
     raw_block_len = rollout_cfg.get("block_length", None)
     block_length = int(raw_block_len) if raw_block_len is not None else None
     model_family = str(config["model"]["family"]).lower()
@@ -575,66 +645,77 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
         task_rewards: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
         task_uniques: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
 
+        # Group by task (and sort by prompt length) so multi-prompt rollout batching minimizes padding
+        by_task: dict[str, list[tuple[int, Any, str]]] = {t: [] for t in TASK_ORDER}
         for item_idx, item in enumerate(rank_items):
-            record = item.payload
-            prompt_id = str(record["prompt_id"])
-            task = item.task
-            max_new_tokens = task_max_tokens.get(task, 256)
-            prompt_text = (
-                format_prompt_for_sflm(task, record) if use_tinygsm_format else record["prompt"]
+            p_text = (
+                format_prompt_for_sflm(item.task, item.payload)
+                if use_tinygsm_format
+                else str(item.payload["prompt"])
             )
+            by_task.setdefault(item.task, []).append((item_idx, item, p_text))
 
-            gen_kwargs: dict[str, Any] = {
-                "group_size": group_size,
-                "max_new_tokens": max_new_tokens,
-                "denoising_steps": int(rollout_cfg.get("denoising_steps", 128)),
-                "temperature": float(rollout_cfg.get("temperature", 1.0)),
-                "remasking": str(rollout_cfg.get("remasking", "random")),
-                "prompt_id": prompt_id,
-            }
-            if block_length is not None:
-                gen_kwargs["block_length"] = block_length
-            elif model_family == "llada":
-                gen_kwargs["block_length"] = 32
+        for task in TASK_ORDER:
+            task_entries = by_task.get(task, [])
+            if not task_entries:
+                continue
+            if rollout_prompt_batch > 1:
+                task_entries.sort(key=lambda triple: len(triple[2]))
+            max_new_tokens = task_max_tokens.get(task, 256)
 
-            generations = adapter.generate_with_record([prompt_text], **gen_kwargs)
-
-            group_records: list[RolloutRecord] = []
-            for gen_rec in generations:
-                resp_ids = gen_rec.metadata.get("response_token_ids", gen_rec.token_ids)
-                response_text = adapter.decode(resp_ids)
-                if use_tinygsm_format:
-                    reward = float(evaluate_prediction(task, response_text, record)["reward"])
-                else:
-                    reward = float(score_response(task, response_text, record))
-                task_rewards[task].append(reward)
-                group_records.append(
-                    RolloutRecord(
-                        round_index=round_idx,
-                        prompt_id=prompt_id,
-                        task=task,
-                        prompt=prompt_text,
-                        group_id=f"{round_idx}:{prompt_id}",
-                        sample_id=gen_rec.sample_id,
-                        response=response_text,
-                        reward=reward,
-                        token_ids=gen_rec.token_ids,
-                        shared_visible_mask=gen_rec.shared_visible_mask,
-                        metadata=gen_rec.metadata,
-                    )
+            for chunk_start in range(0, len(task_entries), rollout_prompt_batch):
+                chunk = task_entries[chunk_start : chunk_start + rollout_prompt_batch]
+                batched_gens = collect_group_generations(
+                    adapter,
+                    chunk,
+                    group_size=group_size,
+                    max_new_tokens=max_new_tokens,
+                    denoising_steps=int(rollout_cfg.get("denoising_steps", 128)),
+                    block_length=block_length,
+                    temperature=float(rollout_cfg.get("temperature", 1.0)),
+                    remasking=str(rollout_cfg.get("remasking", "random")),
+                    model_family=model_family,
                 )
 
-            task_uniques[task].append(float(len({r.response for r in group_records})))
-            append_jsonl(round_rollouts_path, group_records)
-            cached = build_cached_samples(
-                adapter,
-                group_records,
-                flow_cfg,
-                seed=seed + round_idx * 100_000 + item_idx * 100 + rank,
-                skip_zero_std_groups=skip_zero_std,
-                use_bf16=(config["model"].get("torch_dtype", "bfloat16") == "bfloat16"),
-            )
-            all_cached.extend(cached)
+                for (item_idx, item, prompt_text), generations in zip(chunk, batched_gens):
+                    record = item.payload
+                    prompt_id = str(record["prompt_id"])
+                    group_records: list[RolloutRecord] = []
+                    for gen_rec in generations:
+                        resp_ids = gen_rec.metadata.get("response_token_ids", gen_rec.token_ids)
+                        response_text = adapter.decode(resp_ids)
+                        if use_tinygsm_format:
+                            reward = float(evaluate_prediction(task, response_text, record)["reward"])
+                        else:
+                            reward = float(score_response(task, response_text, record))
+                        task_rewards[task].append(reward)
+                        group_records.append(
+                            RolloutRecord(
+                                round_index=round_idx,
+                                prompt_id=prompt_id,
+                                task=task,
+                                prompt=prompt_text,
+                                group_id=f"{round_idx}:{prompt_id}",
+                                sample_id=gen_rec.sample_id,
+                                response=response_text,
+                                reward=reward,
+                                token_ids=gen_rec.token_ids,
+                                shared_visible_mask=gen_rec.shared_visible_mask,
+                                metadata=gen_rec.metadata,
+                            )
+                        )
+
+                    task_uniques[task].append(float(len({r.response for r in group_records})))
+                    append_jsonl(round_rollouts_path, group_records)
+                    cached = build_cached_samples(
+                        adapter,
+                        group_records,
+                        flow_cfg,
+                        seed=seed + round_idx * 100_000 + item_idx * 100 + rank,
+                        skip_zero_std_groups=skip_zero_std,
+                        use_bf16=(config["model"].get("torch_dtype", "bfloat16") == "bfloat16"),
+                    )
+                    all_cached.extend(cached)
 
         all_cached = sync_and_shard_cached_samples(all_cached, rank=rank, world_size=world_size)
         merged_rewards = gather_task_rewards(task_rewards, world_size=world_size)

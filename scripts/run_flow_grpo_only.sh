@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# Flow-GRPO-only runner: reuse an existing SFT checkpoint -> Flow-GRPO train -> full test eval
+# Flow-GRPO-only runner (optimized for 1x A800 80GB, also supports multi-GPU via CUDA_VISIBLE_DEVICES)
 #
 # Usage:
-#   # Default (uses existing runs/sft_sflm_4xa30/checkpoints/best):
-#   bash scripts/run_flow_grpo_only.sh
+#   # Reuse existing SFT checkpoint on 1x A800 (recommended via nohup in WebSSH):
+#   nohup bash scripts/run_flow_grpo_only.sh > runs/grpo_only.log 2>&1 &
 #
-#   # Specify GPU(s) and custom SFT checkpoint path (e.g. from a previous server run):
-#   CUDA_VISIBLE_DEVICES=0 SFT_BEST=/path/to/sft/checkpoints/best bash scripts/run_flow_grpo_only.sh
+#   # Point to a custom SFT checkpoint path:
+#   SFT_BEST=/path/to/checkpoints/best bash scripts/run_flow_grpo_only.sh
 #
-#   # Multi-GPU (auto-detects NPROC from CUDA_VISIBLE_DEVICES unless NPROC is set):
-#   CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/run_flow_grpo_only.sh
-#
-#   # Only run training or only run eval:
+#   # Only train or only eval:
 #   bash scripts/run_flow_grpo_only.sh train
 #   bash scripts/run_flow_grpo_only.sh eval
 
@@ -28,29 +25,38 @@ if [[ -z "${NPROC:-}" ]]; then
 fi
 MASTER_PORT="${MASTER_PORT:-29510}"
 ROUND="${ROUND:-5}"
-EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-16}"
+EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-64}"
 
 export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 GRPO_CONFIG="${GRPO_CONFIG:-configs/train/flow_grpo_sflm_sft.yaml}"
 EVAL_CONFIG="${EVAL_CONFIG:-configs/eval/sflm_sft_a30.yaml}"
 
 DATA_DIR="${DATA_DIR:-data/mixture_v1.1_sft}"
-SFT_BEST="${SFT_BEST:-runs/sft_sflm_4xa30/checkpoints/best}"
-GRPO_OUT="${GRPO_OUT:-runs/flow_grpo_sflm_sft_4xa30}"
-EVAL_GRPO_OUT="${EVAL_GRPO_OUT:-runs/eval_flow_grpo_sflm_sft_round${ROUND}}"
+SFT_BEST="${SFT_BEST:-runs/sft_sflm_a800/checkpoints/best}"
+GRPO_OUT="${GRPO_OUT:-runs/flow_grpo_sflm_sft_a800}"
+EVAL_GRPO_OUT="${EVAL_GRPO_OUT:-runs/eval_flow_grpo_sflm_sft_a800_round${ROUND}}"
 
 LOG_DIR="runs/logs"
 mkdir -p "${LOG_DIR}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 
+launch_py() {
+  if [[ "${NPROC}" -gt 1 ]]; then
+    torchrun --nproc_per_node="${NPROC}" --master_port="${MASTER_PORT}" "$@"
+  else
+    python "$@"
+  fi
+}
+
 check_inputs() {
   if [[ ! -d "${SFT_BEST}" ]]; then
     echo "[ERROR] SFT checkpoint not found: ${SFT_BEST}" >&2
-    echo "        Pass SFT_BEST=/path/to/sft_sflm_4xa30/checkpoints/best" >&2
+    echo "        Pass SFT_BEST=/path/to/checkpoints/best" >&2
     exit 1
   fi
   local manifest="${DATA_DIR}/dataset_manifest.json"
@@ -70,8 +76,7 @@ run_train() {
     --dry-run
 
   echo "=== [flow-grpo] ${NPROC}x GPU (CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}) from ${SFT_BEST} -> ${GRPO_OUT} ==="
-  torchrun --nproc_per_node="${NPROC}" --master_port="${MASTER_PORT}" \
-    -m kde_dfm.train_flow_grpo \
+  launch_py -m kde_dfm.train_flow_grpo \
     --config "${GRPO_CONFIG}" \
     --model-path "${SFT_BEST}" \
     --output-dir "${GRPO_OUT}" \
@@ -86,9 +91,8 @@ run_eval() {
     exit 1
   fi
   local log_file="${LOG_DIR}/eval_flow_grpo_only_round${ROUND}_${TIMESTAMP}.log"
-  echo "=== [eval-flow-grpo] ${NPROC}x GPU Full Test Eval (${SFT_BEST} + round_${ROUND}) -> ${EVAL_GRPO_OUT} ==="
-  torchrun --nproc_per_node="${NPROC}" --master_port="${MASTER_PORT}" \
-    -m kde_dfm.eval.evaluate \
+  echo "=== [eval-flow-grpo] ${NPROC}x GPU Full Test Eval (${SFT_BEST} + round_${ROUND}, B=${EVAL_BATCH_SIZE}) -> ${EVAL_GRPO_OUT} ==="
+  launch_py -m kde_dfm.eval.evaluate \
     --config "${EVAL_CONFIG}" \
     --checkpoint "${SFT_BEST}" \
     --adapter-path "${adapter_dir}" \

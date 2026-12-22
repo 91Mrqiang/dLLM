@@ -1,10 +1,10 @@
 seed: 42
-run_name: flow_grpo_sflm_sft_4xa30
-output_dir: runs/flow_grpo_sflm_sft_4xa30
+run_name: flow_grpo_sflm_sft_a800
+output_dir: runs/flow_grpo_sflm_sft_a800
 
 model:
   family: sflm_mdlm
-  name_or_path: runs/sft_sflm_4xa30/checkpoints/best
+  name_or_path: runs/sft_sflm_a800/checkpoints/best
   tokenizer_name: HuggingFaceTB/SmolLM-135M
   quantization: none
   torch_dtype: bfloat16
@@ -33,7 +33,8 @@ mixture:
       max_new_tokens: 128
 
 rollouts:
-  group_size: 8               # 512 prompts/round x 8 = 4,096 rollouts/round
+  group_size: 8                   # 512 prompts/round x 8 = 4,096 rollouts/round
+  rollout_prompt_batch_size: 8    # 8 prompts x 8 = 64 parallel sequences on A800 80GB (~5x faster!)
   denoising_steps: 64
   block_length: 32
   temperature: 1.0
@@ -42,9 +43,9 @@ rollouts:
 
 objective:
   variant: flow_grpo
-  clip_eps: 0.15              # Tighter lower clip restrains negative-advantage collapse
-  clip_eps_high: 0.25         # Asymmetric upper clip (DAPO-style) encourages positive lift
-  lambda_kl: 0.05             # Stronger SFT anchor (prevents KL drift & forgetting)
+  clip_eps: 0.15
+  clip_eps_high: 0.25
+  lambda_kl: 0.05
   advantage_clip: 2.0
   advantage_std_eps: 0.05
   num_mask_samples: 4
@@ -57,14 +58,14 @@ objective:
 training:
   rounds: 6
   epochs_per_round: 2
-  learning_rate: 4.0e-5       # Calibrated for kl_loss in 0.005..0.05 & clip in 0.02..0.12
+  learning_rate: 4.0e-5
   weight_decay: 0.01
   per_device_batch_size: 1
-  global_batch_size: 16       # Invariant across 1x/4x GPU (1 GPU -> accum=16, 4 GPU -> accum=4)
-  gradient_accumulation_steps: 4
+  global_batch_size: 16           # Auto-resolves to grad_accum=16 on 1x A800
+  gradient_accumulation_steps: 16
   max_grad_norm: 1.0
-  distributed: ddp
-  num_devices: 4
+  distributed: none
+  num_devices: 1
 
 evaluation:
   split: test
