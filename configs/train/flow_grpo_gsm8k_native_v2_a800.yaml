@@ -1,0 +1,83 @@
+# Native TinyGSM Flow-GRPO v2 Config: GSM8K (Token-Level PPO/KL + Attention & MLP LoRA)
+# Addresses all root causes of v1's near-zero KL (0.00038):
+#   1. granularity=token: true per-token importance ratio & unbiased per-token Schulman k3 KL
+#   2. Attention + MLP LoRA (48 linear layers vs 24 in v1) for math/code capacity
+#   3. lr=5.0e-5 cosine + mu=2 inner epochs + global_batch_size=16 (~400 optim steps/round)
+#   4. DAPO-style clip-higher (0.20, 0.28) + lambda_kl=0.02 (targets healthy KL in 0.01-0.06)
+#   5. Full 500-problem held-out gsm8k_val for low-variance checkpoints/best selection
+
+seed: 42
+run_name: flow_grpo_gsm8k_native_v2_a800
+output_dir: runs/gsm8k_native/flow_grpo_gsm8k_v2_a800
+
+model:
+  family: sflm_mdlm
+  name_or_path: checkpoints/base/sflm/tinygsm/mdlm.ckpt
+  tokenizer_name: HuggingFaceTB/SmolLM-135M
+  quantization: none
+  torch_dtype: bfloat16
+  mask_token_id: 49153
+  use_ema: true
+  prepend_bos: true
+  max_total_length: 256
+  lora:
+    enabled: true
+    r: 32
+    alpha: 64
+    dropout: 0.05
+    target_modules: '.*(attn_qkv|attn_out|blocks\.\d+\.mlp\.[02])$'
+
+mixture:
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
+  tasks:
+    - name: gsm8k
+      samples_per_round: 256        # 256 x 8 = 2,048 rollouts/round
+      max_new_tokens: 256           # Bounded to max_total_length=256 canvas
+
+rollouts:
+  group_size: 8
+  rollout_prompt_batch_size: 8      # 64 parallel sequences on A800 80GB
+  denoising_steps: 64               # User-specified NFE=64
+  block_length: null                # Full-canvas confidence decoding
+  temperature: 1.0                  # Official MDLM exploration temperature
+  remasking: low_confidence
+  use_tinygsm_format: true          # Official [BOS] + question.strip() + '\\n' + sandbox Python exec
+
+objective:
+  granularity: token                # True per-masked-token PPO clipping & k3 KL
+  clip_eps: 0.20
+  clip_eps_high: 0.28               # DAPO-style asymmetric clip-higher for rare correct tokens
+  lambda_kl: 0.02                   # Standard diffu-GRPO / DeepSeek-R1 per-token KL anchor
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  num_mask_samples: 4
+  min_mask_ratio: 0.15
+  max_mask_ratio: 0.95
+  time_weighting: uniform
+  kl_estimator: k3
+  skip_zero_std_groups: true
+
+training:
+  rounds: 10
+  epochs_per_round: 2               # mu=2 inner PPO epochs so clipping engages cleanly
+  learning_rate: 5.0e-5             # 5x v1 LR to escape 0.00038 KL freeze
+  lr_schedule: cosine
+  min_lr_ratio: 0.20
+  warmup_rounds: 0
+  weight_decay: 0.01
+  per_device_batch_size: 1
+  global_batch_size: 16             # 2x more optimizer steps/epoch (~400 steps/round)
+  gradient_accumulation_steps: 16
+  max_grad_norm: 1.0
+  distributed: none
+  num_devices: 1
+
+evaluation:
+  split: val
+  val_samples_per_task: 500         # Full gsm8k_val (500 problems) for low-variance best selection
+  val_batch_size: 64
+  denoising_steps: 64
+  block_length: null
+  temperature: 0.0
+  remasking: low_confidence

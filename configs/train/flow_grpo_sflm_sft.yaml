@@ -1,10 +1,10 @@
 seed: 42
-run_name: flow_grpo_sflm_sft_a800
-output_dir: runs/flow_grpo_sflm_sft_a800
+run_name: flow_grpo_sflm_2task_a800
+output_dir: runs/flow_grpo_sflm_2task_a800
 
 model:
   family: sflm_mdlm
-  name_or_path: runs/sft_sflm_a800/checkpoints/best
+  name_or_path: runs/sft_sflm_2task_a800/checkpoints/best
   tokenizer_name: HuggingFaceTB/SmolLM-135M
   quantization: none
   torch_dtype: bfloat16
@@ -19,25 +19,19 @@ mixture:
   version: mixture_v1.1_sft
   data_dir: data/mixture_v1.1_sft
   tasks:
-    - name: gsm8k
-      samples_per_round: 128
-      max_new_tokens: 192
-    - name: math500
-      samples_per_round: 128
-      max_new_tokens: 224
     - name: countdown
-      samples_per_round: 128
+      samples_per_round: 256
       max_new_tokens: 64
     - name: sudoku
-      samples_per_round: 128
+      samples_per_round: 256
       max_new_tokens: 128
 
 rollouts:
   group_size: 8                   # 512 prompts/round x 8 = 4,096 rollouts/round
-  rollout_prompt_batch_size: 8    # 8 prompts x 8 = 64 parallel sequences on A800 80GB (~5x faster!)
-  denoising_steps: 64
+  rollout_prompt_batch_size: 8    # 8 prompts x 8 = 64 parallel sequences on A800 80GB
+  denoising_steps: 96             # Higher fidelity for 90-token compact Sudoku
   block_length: 32
-  temperature: 1.0
+  temperature: 0.7                # Sharper rollouts reduce 1-digit Sudoku noise
   remasking: low_confidence
   use_tinygsm_format: false
 
@@ -56,7 +50,7 @@ objective:
   skip_zero_std_groups: true
 
 training:
-  rounds: 6
+  rounds: 8
   epochs_per_round: 2
   learning_rate: 4.0e-5
   weight_decay: 0.01
@@ -68,8 +62,9 @@ training:
   num_devices: 1
 
 evaluation:
-  split: test
-  size: 200
+  split: val
+  val_samples_per_task: 100       # Held-out val greedy eval each round -> saves checkpoints/best
+  val_batch_size: 64
   denoising_steps: 128
   block_length: 32
   temperature: 0.0

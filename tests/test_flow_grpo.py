@@ -324,6 +324,47 @@ class FlowGRPOTests(unittest.TestCase):
         self.assertEqual(grouped[1][2].prompt_id, "p1")
         self.assertEqual(grouped[1][2].metadata["prompt_length"], 3)
 
+    def test_token_level_flow_grpo_epoch_updates_weights(self) -> None:
+        if torch is None:
+            self.skipTest("PyTorch not installed")
+
+        adapter = _TinyDummyAdapter(vocab_size=32, hidden=16)
+        group = [
+            RolloutRecord(
+                round_index=0,
+                prompt_id="p_tok",
+                task="gsm8k",
+                prompt="q",
+                group_id="0:p_tok",
+                sample_id=i,
+                response="r",
+                reward=1.0 if i < 2 else 0.0,
+                token_ids=[1, 2, 3, 4, 5 + i, 6 + i, 7, 8],
+                shared_visible_mask=[True, True, True, True, False, False, False, False],
+                metadata={"prompt_length": 4},
+            )
+            for i in range(4)
+        ]
+        cfg = FlowGRPOConfig(
+            num_mask_samples=2,
+            lambda_kl=0.02,
+            granularity="token",
+        )
+        cached = build_cached_samples(adapter, group, cfg, seed=7, use_bf16=False)
+        self.assertEqual(len(cached), 8)
+        self.assertIsInstance(cached[0].old_log_prob, torch.Tensor)
+        self.assertEqual(cached[0].old_log_prob.shape, cached[0].masked_positions.shape)
+        self.assertEqual(cached[0].ref_log_prob.shape, cached[0].masked_positions.shape)
+
+        before = adapter.model[1].weight.detach().clone()
+        opt = torch.optim.AdamW(adapter.trainable_parameters(), lr=1e-2)
+        metrics = run_flow_grpo_epoch(
+            adapter, cached, opt, cfg, grad_accum_steps=2, seed=7, use_bf16=False
+        )
+        after = adapter.model[1].weight.detach()
+        self.assertGreater(metrics["steps"], 0)
+        self.assertFalse(torch.allclose(before, after))
+
 
 if __name__ == "__main__":
     unittest.main()

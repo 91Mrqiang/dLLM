@@ -31,7 +31,7 @@ if [[ -z "${NPROC:-}" ]]; then
   NPROC="${#_GPUS[@]}"
 fi
 MASTER_PORT="${MASTER_PORT:-29520}"
-ROUND="${ROUND:-5}"
+ROUND="${ROUND:-best}"
 SUDOKU_FORMAT="${SUDOKU_FORMAT:-compact}"
 EVAL_BATCH_SIZE="${EVAL_BATCH_SIZE:-64}"
 
@@ -48,13 +48,13 @@ KDE_CONFIG="${KDE_CONFIG:-configs/train/kde_ce_sflm_sft.yaml}"
 EVAL_CONFIG="${EVAL_CONFIG:-configs/eval/sflm_sft_a30.yaml}"
 
 DATA_DIR="${DATA_DIR:-data/mixture_v1.1_sft}"
-SFT_OUT="${SFT_OUT:-runs/sft_sflm_a800}"
+SFT_OUT="${SFT_OUT:-runs/sft_sflm_2task_a800}"
 SFT_BEST="${SFT_BEST:-${SFT_OUT}/checkpoints/best}"
-GRPO_OUT="${GRPO_OUT:-runs/flow_grpo_sflm_sft_a800}"
-KDE_OUT="${KDE_OUT:-runs/kde_ce_sflm_sft_a800}"
-EVAL_SFT_OUT="${EVAL_SFT_OUT:-runs/eval_sflm_sft_a800}"
-EVAL_GRPO_OUT="${EVAL_GRPO_OUT:-runs/eval_flow_grpo_sflm_sft_a800_round${ROUND}}"
-EVAL_KDE_OUT="${EVAL_KDE_OUT:-runs/eval_kde_ce_sflm_sft_a800_round${ROUND}}"
+GRPO_OUT="${GRPO_OUT:-runs/flow_grpo_sflm_2task_a800}"
+KDE_OUT="${KDE_OUT:-runs/kde_ce_sflm_2task_a800}"
+EVAL_SFT_OUT="${EVAL_SFT_OUT:-runs/eval_sflm_sft_2task_a800}"
+EVAL_GRPO_OUT="${EVAL_GRPO_OUT:-runs/eval_flow_grpo_sflm_2task_a800_${ROUND}}"
+EVAL_KDE_OUT="${EVAL_KDE_OUT:-runs/eval_kde_ce_sflm_2task_a800_${ROUND}}"
 
 LOG_DIR="runs/logs"
 mkdir -p "${LOG_DIR}"
@@ -125,8 +125,19 @@ run_flow_grpo() {
     2>&1 | tee "${log_file}"
 }
 
+resolve_adapter_dir() {
+  local run_dir="$1"
+  local tag="$2"
+  if [[ "${tag}" == "best" ]] && [[ -d "${run_dir}/checkpoints/best" ]]; then
+    echo "${run_dir}/checkpoints/best"
+  else
+    echo "${run_dir}/checkpoints/round_${tag}"
+  fi
+}
+
 run_eval_flow_grpo() {
-  local adapter_dir="${GRPO_OUT}/checkpoints/round_${ROUND}"
+  local adapter_dir
+  adapter_dir="$(resolve_adapter_dir "${GRPO_OUT}" "${ROUND}")"
   if [[ ! -d "${SFT_BEST}" ]]; then
     echo "[ERROR] SFT checkpoint not found: ${SFT_BEST}" >&2
     exit 1
@@ -135,8 +146,8 @@ run_eval_flow_grpo() {
     echo "[ERROR] Flow-GRPO adapter not found: ${adapter_dir}" >&2
     exit 1
   fi
-  local log_file="${LOG_DIR}/eval_flow_grpo_a800_round${ROUND}_${TIMESTAMP}.log"
-  echo "=== [eval-flow-grpo] ${NPROC}x A800 Full Test Eval (SFT + round_${ROUND}, B=${EVAL_BATCH_SIZE}) -> ${EVAL_GRPO_OUT} ==="
+  local log_file="${LOG_DIR}/eval_flow_grpo_2task_a800_${ROUND}_${TIMESTAMP}.log"
+  echo "=== [eval-flow-grpo] ${NPROC}x A800 Full Test Eval (SFT + ${ROUND}, B=${EVAL_BATCH_SIZE}) -> ${EVAL_GRPO_OUT} ==="
   launch_py -m kde_dfm.eval.evaluate \
     --config "${EVAL_CONFIG}" \
     --checkpoint "${SFT_BEST}" \
@@ -165,7 +176,8 @@ run_kde_ce() {
 }
 
 run_eval_kde_ce() {
-  local adapter_dir="${KDE_OUT}/checkpoints/round_${ROUND}"
+  local adapter_dir
+  adapter_dir="$(resolve_adapter_dir "${KDE_OUT}" "${ROUND}")"
   if [[ ! -d "${SFT_BEST}" ]]; then
     echo "[ERROR] SFT checkpoint not found: ${SFT_BEST}" >&2
     exit 1
@@ -174,8 +186,8 @@ run_eval_kde_ce() {
     echo "[ERROR] KDE-CE adapter not found: ${adapter_dir}" >&2
     exit 1
   fi
-  local log_file="${LOG_DIR}/eval_kde_ce_a800_round${ROUND}_${TIMESTAMP}.log"
-  echo "=== [eval-kde-ce] ${NPROC}x A800 Full Test Eval (SFT + KDE round_${ROUND}, B=${EVAL_BATCH_SIZE}) -> ${EVAL_KDE_OUT} ==="
+  local log_file="${LOG_DIR}/eval_kde_ce_2task_a800_${ROUND}_${TIMESTAMP}.log"
+  echo "=== [eval-kde-ce] ${NPROC}x A800 Full Test Eval (SFT + KDE ${ROUND}, B=${EVAL_BATCH_SIZE}) -> ${EVAL_KDE_OUT} ==="
   launch_py -m kde_dfm.eval.evaluate \
     --config "${EVAL_CONFIG}" \
     --checkpoint "${SFT_BEST}" \

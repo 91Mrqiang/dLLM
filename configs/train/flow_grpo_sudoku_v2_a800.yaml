@@ -1,0 +1,78 @@
+# Tuned Single-Task Flow-GRPO v2 Config: Sudoku
+# Key adjustments based on v1 curve diagnostics:
+#   - epochs_per_round: 2 -> 1 (strictly on-policy single pass per round; removes Epoch 0->1
+#     off-policy staleness, eliminates sawtooth loss spikes & clip_fraction jumps)
+#   - learning_rate: 2.5e-5 -> 1.0e-5 with 1-round warmup + cosine decay to 0.15x
+#   - rounds: 8 -> 12 (more fresh on-policy rollout rounds at smaller step size)
+#   - tighter trust region: clip=(0.10, 0.20), lambda_kl=0.15 to protect Sudoku format
+
+seed: 42
+run_name: flow_grpo_sudoku_v2_a800
+output_dir: runs/single_task/flow_grpo_sudoku_v2_a800
+
+model:
+  family: sflm_mdlm
+  name_or_path: runs/sft_sflm_2task_a800/checkpoints/best
+  tokenizer_name: HuggingFaceTB/SmolLM-135M
+  quantization: none
+  torch_dtype: bfloat16
+  mask_token_id: 49153
+  lora:
+    enabled: true
+    r: 32
+    alpha: 64
+    dropout: 0.05
+
+mixture:
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
+  tasks:
+    - name: sudoku
+      samples_per_round: 256
+      max_new_tokens: 128
+
+rollouts:
+  group_size: 8
+  rollout_prompt_batch_size: 8    # 64 parallel sequences on A800 80GB
+  denoising_steps: 96
+  block_length: 32
+  temperature: 0.7
+  remasking: low_confidence
+  use_tinygsm_format: false
+
+objective:
+  clip_eps: 0.10
+  clip_eps_high: 0.20
+  lambda_kl: 0.15                 # Stronger KL anchor to protect 81-digit Sudoku structure
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  num_mask_samples: 4
+  min_mask_ratio: 0.15
+  max_mask_ratio: 0.95
+  time_weighting: uniform
+  kl_estimator: k3
+  skip_zero_std_groups: true
+
+training:
+  rounds: 12
+  epochs_per_round: 1             # Strictly on-policy (mu=1) -> eliminates sawtooth Epoch 0/1 oscillation
+  learning_rate: 1.0e-5           # Reduced 2.5x from v1 for smooth, low-variance updates
+  lr_schedule: cosine
+  min_lr_ratio: 0.15
+  warmup_rounds: 1
+  weight_decay: 0.01
+  per_device_batch_size: 1
+  global_batch_size: 16
+  gradient_accumulation_steps: 16
+  max_grad_norm: 1.0
+  distributed: none
+  num_devices: 1
+
+evaluation:
+  split: val
+  val_samples_per_task: 150
+  val_batch_size: 64
+  denoising_steps: 128
+  block_length: 32
+  temperature: 0.0
+  remasking: low_confidence

@@ -1,10 +1,10 @@
 seed: 42
-run_name: kde_ce_sflm_sft_a800
-output_dir: runs/kde_ce_sflm_sft_a800
+run_name: kde_ce_sflm_2task_a800_v3
+output_dir: runs/kde_ce_sflm_2task_a800_v3
 
 model:
   family: sflm_mdlm
-  name_or_path: runs/sft_sflm_a800/checkpoints/best
+  name_or_path: runs/sft_sflm_2task_a800/checkpoints/best
   tokenizer_name: HuggingFaceTB/SmolLM-135M
   quantization: none
   torch_dtype: bfloat16
@@ -19,46 +19,40 @@ mixture:
   version: mixture_v1.1_sft
   data_dir: data/mixture_v1.1_sft
   tasks:
-    - name: gsm8k
-      samples_per_round: 128
-      max_new_tokens: 192
-    - name: math500
-      samples_per_round: 128
-      max_new_tokens: 224
     - name: countdown
-      samples_per_round: 128
+      samples_per_round: 256
       max_new_tokens: 64
     - name: sudoku
-      samples_per_round: 128
+      samples_per_round: 256
       max_new_tokens: 128
 
 rollouts:
   group_size: 8
   rollout_prompt_batch_size: 8    # 64 parallel sequences on A800 80GB
-  denoising_steps: 64
+  denoising_steps: 96
   block_length: 32
-  temperature: 1.0
+  temperature: 0.7
   remasking: low_confidence
   use_tinygsm_format: false
 
 objective:
   variant: kde_ce                 # kde_ce | rwr | hard_kde
-  beta: 2.0
-  bandwidth: 0.2
-  epsilon: 0.01
-  lambda_kl: 0.05
+  beta: 3.0                       # Stronger reward sharpening so r=0 gets <1% weight
+  bandwidth: 0.08                 # Tight kernel to prevent Countdown cross-mode token blurring while preserving Sudoku local smoothing
+  epsilon: 0.0                    # Avoid V=49154 uniform smoothing inflating entropy
+  lambda_kl: 0.20                 # Matches CE gradient scale to keep KL in [0.005, 0.04]
   advantage_clip: 2.0
   advantage_std_eps: 0.05
   num_mask_samples: 4
   min_mask_ratio: 0.15
   max_mask_ratio: 0.95
   skip_zero_std_groups: true
-  anchor_mode: all
+  anchor_mode: positive_or_all    # Sample masked anchors from verified r>0 trajectories
 
 training:
-  rounds: 6
+  rounds: 8
   epochs_per_round: 2
-  learning_rate: 4.0e-5
+  learning_rate: 1.5e-5           # Calibrated for CE gradient norm (~3x smaller than GRPO)
   weight_decay: 0.01
   per_device_batch_size: 1
   global_batch_size: 16           # Auto-resolves to grad_accum=16 on 1x A800
@@ -68,8 +62,9 @@ training:
   num_devices: 1
 
 evaluation:
-  split: test
-  size: 200
+  split: val
+  val_samples_per_task: 100       # Held-out val greedy eval each round -> saves checkpoints/best
+  val_batch_size: 64
   denoising_steps: 128
   block_length: 32
   temperature: 0.0

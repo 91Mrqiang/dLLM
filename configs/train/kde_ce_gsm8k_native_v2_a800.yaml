@@ -1,0 +1,88 @@
+# Native TinyGSM KDE-CE v2 Config: GSM8K (Disagreement-Kernel + PAD-Masking + Prompt-Balanced + 48-Layer LoRA)
+# Exact apples-to-apples match to flow_grpo_gsm8k_native_v2_a800.yaml:
+#   - Same EMA mdlm.ckpt base, 48-layer Attention+MLP LoRA, NFE=64, max_length=256, T=1.0, 256x8 rollouts, 10 rounds
+#   - Same full 500-problem gsm8k_val selection & 1,319-problem official GSM8K test eval
+# Algorithmic fixes addressing v1's docstring-dilution mode averaging:
+#   1. kernel_scope=full_disagreement + bandwidth=0.03: ignores shared question docstring & boilerplate
+#   2. exclude_non_anchor_pad=true: 0.000% premature PAD/EOS target leakage from shorter siblings
+#   3. prompt_balance=true: equalizes gradient weight across hard (1/8) and easy (7/8) active prompts
+#   4. epochs_per_round=1 + lambda_kl=0.35 + lr=2.0e-5 cosine: prevents iterative T=1.0 self-distillation drift
+
+seed: 42
+run_name: kde_ce_gsm8k_native_v2_a800
+output_dir: runs/gsm8k_native/kde_ce_gsm8k_v2_a800
+
+model:
+  family: sflm_mdlm
+  name_or_path: checkpoints/base/sflm/tinygsm/mdlm.ckpt
+  tokenizer_name: HuggingFaceTB/SmolLM-135M
+  quantization: none
+  torch_dtype: bfloat16
+  mask_token_id: 49153
+  use_ema: true
+  prepend_bos: true
+  max_total_length: 256
+  lora:
+    enabled: true
+    r: 32
+    alpha: 64
+    dropout: 0.05
+    target_modules: '.*(attn_qkv|attn_out|blocks\.\d+\.mlp\.[02])$'
+
+mixture:
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
+  tasks:
+    - name: gsm8k
+      samples_per_round: 256        # 256 x 8 = 2,048 rollouts/round (matched to Flow-GRPO v2)
+      max_new_tokens: 256           # Bounded to max_total_length=256 canvas
+
+rollouts:
+  group_size: 8
+  rollout_prompt_batch_size: 8      # 64 parallel sequences on A800 80GB
+  denoising_steps: 64               # User-specified NFE=64
+  block_length: null                # Full-canvas confidence decoding
+  temperature: 1.0                  # Matched exploration temperature
+  remasking: low_confidence
+  use_tinygsm_format: true          # Official [BOS] + question.strip() + '\\n' + sandbox Python exec
+
+objective:
+  variant: kde_ce
+  beta: 3.0
+  bandwidth: 0.03                   # Tight disagreement-only kernel -> mixes aligned modes only
+  epsilon: 0.0                      # Exact sparse KDE-CE over 49,154 vocab
+  lambda_kl: 0.35                   # Strong forward-KL anchor preventing T=1.0 syntax drift
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  num_mask_samples: 4
+  min_mask_ratio: 0.15
+  max_mask_ratio: 0.95
+  skip_zero_std_groups: true
+  anchor_mode: positive_or_all
+  kernel_scope: full_disagreement   # Strips identical docstrings & headers from Hamming distance
+  exclude_non_anchor_pad: true      # Eliminates premature PAD/EOS leakage (0.000% leak)
+  prompt_balance: true              # Equal total gradient weight per active prompt
+
+training:
+  rounds: 10
+  epochs_per_round: 1               # Single fresh pass per round avoids overfitting stale T=1.0 rollouts
+  learning_rate: 2.0e-5             # Calibrated for 48-layer LoRA + global_batch=16
+  lr_schedule: cosine
+  min_lr_ratio: 0.20
+  warmup_rounds: 0
+  weight_decay: 0.01
+  per_device_batch_size: 1
+  global_batch_size: 16
+  gradient_accumulation_steps: 16
+  max_grad_norm: 1.0
+  distributed: none
+  num_devices: 1
+
+evaluation:
+  split: val
+  val_samples_per_task: 500         # Full 500-problem gsm8k_val (matched to Flow-GRPO v2)
+  val_batch_size: 64
+  denoising_steps: 64
+  block_length: null
+  temperature: 0.0
+  remasking: low_confidence

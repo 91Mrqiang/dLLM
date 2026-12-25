@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import io
 import json
 import math
 import os
+import re
+import signal
 import time
 import warnings
 from pathlib import Path
@@ -94,13 +98,158 @@ def _safe_eval_ast_expr(node: ast.AST, env: dict[str, float]) -> float:
     raise ValueError("Unsupported AST expression")
 
 
+class _ExecTimeout(Exception):
+    """Raised when sandboxed TinyGSM Python execution exceeds timeout."""
+
+
+def _exec_timeout_handler(signum, frame):
+    raise _ExecTimeout()
+
+
+@contextlib.contextmanager
+def _sandbox_time_limit(timeout_s: float):
+    """Apply POSIX SIGALRM execution timeout on Linux (no-op on Windows)."""
+
+    has_alarm = hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer")
+    old_handler = None
+    if has_alarm:
+        old_handler = signal.signal(signal.SIGALRM, _exec_timeout_handler)
+        signal.setitimer(signal.ITIMER_REAL, timeout_s)
+    try:
+        yield
+    finally:
+        if has_alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old_handler)
+
+
+def _extract_sandbox_code(text: str) -> str:
+    """Extract executable TinyGSM Python function and trim trailing syntax errors."""
+
+    fence = re.search(r"```(?:python)?\s*(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence:
+        text = fence.group(1)
+    idx = text.find("def ")
+    if idx != -1:
+        text = text[idx:]
+    text = text.strip()
+    if not text or "\x00" in text:
+        return ""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        try:
+            compile(text, "<sample>", "exec")
+            return text
+        except (SyntaxError, ValueError, RecursionError) as err:
+            lineno = getattr(err, "lineno", None)
+            if lineno is None or lineno <= 1:
+                return ""
+            candidate = "\n".join(text.splitlines()[: lineno - 1]).strip()
+            if not candidate:
+                return ""
+            try:
+                compile(candidate, "<sample>", "exec")
+                return candidate
+            except (SyntaxError, ValueError, RecursionError):
+                return ""
+
+
+def _sandbox_exec_tinygsm(code_text: str, timeout_s: float = 1.0) -> str | None:
+    """Execute generated ``def simple_math_problem()`` safely (matching official s-flm sandbox)."""
+
+    code = _extract_sandbox_code(code_text)
+    if not code:
+        return None
+    safe_builtins: dict[str, Any] = {
+        "abs": abs,
+        "min": min,
+        "max": max,
+        "sum": sum,
+        "len": len,
+        "range": range,
+        "enumerate": enumerate,
+        "int": int,
+        "float": float,
+        "str": str,
+        "bool": bool,
+        "round": round,
+        "list": list,
+        "tuple": tuple,
+        "print": print,
+    }
+
+    def _limited_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "math":
+            return __import__(name, globals, locals, fromlist, level)
+        raise ImportError(f"Blocked import: {name}")
+
+    safe_builtins["__import__"] = _limited_import
+    ns: dict[str, Any] = {"__builtins__": safe_builtins, "math": math}
+    stdout = io.StringIO()
+    try:
+        with _sandbox_time_limit(timeout_s):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", SyntaxWarning)
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                    exec(code, ns, ns)
+            fn = ns.get("simple_math_problem")
+            if fn is None:
+                callables = [
+                    v for k, v in ns.items() if callable(v) and k not in {"__builtins__", "math"}
+                ]
+                fn = callables[0] if callables else None
+            if fn is None:
+                return None
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                out = fn()
+    except (_ExecTimeout, Exception):
+        return None
+
+    if isinstance(out, bool) or out is None:
+        return None
+    if isinstance(out, (int, np.integer)):
+        iv = int(out)
+        return None if iv.bit_length() > 1000 else str(iv)
+    if isinstance(out, (float, np.floating)):
+        fv = float(out)
+        if not math.isfinite(fv):
+            return None
+        return str(int(round(fv))) if abs(fv - round(fv)) < 1e-6 else f"{fv:.6g}"
+    if isinstance(out, str):
+        m = re.search(r"[-+]?\$?\d[\d,]*\.?\d*", out)
+        if not m:
+            return None
+        s = m.group(0).replace(",", "").replace("$", "")
+        try:
+            fv = float(s)
+        except ValueError:
+            return None
+        if not math.isfinite(fv):
+            return None
+        return str(int(round(fv))) if abs(fv - round(fv)) < 1e-6 else f"{fv:.6g}"
+    return None
+
+
 def safe_eval_tinygsm_python(code_text: str) -> str | None:
-    """Safely evaluate simple arithmetic TinyGSM Python snippets via AST only."""
+    """Safely evaluate TinyGSM Python snippets via restricted sandbox with AST fallback.
+
+    Args:
+        code_text: Generated model response containing a Python math function or body.
+
+    Returns:
+        Normalized numeric answer string if executable and finite, otherwise ``None``.
+    """
 
     snippet = code_text.strip()
-    if not snippet:
+    if not snippet or "\x00" in snippet:
         return None
-    # Wrap indented body inside a dummy function if needed
+
+    if "def " in snippet:
+        sandbox_ans = _sandbox_exec_tinygsm(snippet, timeout_s=1.0)
+        if sandbox_ans is not None:
+            return sandbox_ans
+
+    # Wrap indented body inside a dummy function if needed (supports body-only snippets)
     if not snippet.startswith("def "):
         indented = "\n".join("    " + line if line.strip() else "" for line in snippet.splitlines())
         candidate = f"def _f():\n{indented}\n"
@@ -152,12 +301,17 @@ def safe_eval_tinygsm_python(code_text: str) -> str | None:
 
 
 def format_prompt_for_sflm(task: str, record: dict[str, Any]) -> str:
-    """Format prompt to match TinyGSM MDLM's training format for math tasks."""
+    """Format prompt to match official ``jdeschena/s-flm`` TinyGSM MDLM pretraining format.
+
+    Uses the literal two-character separator ``\\n`` (token IDs ``[76, 94]`` from official
+    single-quoted YAML ``separator: '\\n'``) so ``mdlm.ckpt`` natively generates
+    ``def simple_math_problem() -> int: ...``.
+    """
 
     if task == "gsm8k":
-        return f'def simple_math_problem() -> int:\n    """{record["question"]}"""\n'
+        return f'{str(record["question"]).strip()}\\n'
     if task == "math500":
-        return f'def simple_math_problem() -> int:\n    """{record["problem"]}"""\n'
+        return f'{str(record["problem"]).strip()}\\n'
     return str(record["prompt"])
 
 
@@ -175,7 +329,11 @@ def evaluate_prediction(task: str, response: str, record: dict[str, Any]) -> dic
         code_answer = safe_eval_tinygsm_python(response)
         ref = str(record["reference"])
         if code_answer is not None:
-            code_reward = float(normalize_answer(code_answer) == normalize_answer(ref))
+            ref_clean = ref.replace(",", "").replace("$", "").strip()
+            try:
+                code_reward = float(abs(float(code_answer) - float(ref_clean)) <= 1e-3)
+            except (ValueError, OverflowError):
+                code_reward = float(normalize_answer(code_answer) == normalize_answer(ref))
             format_valid = True
         elif extracted and any(ch.isdigit() for ch in extracted):
             format_valid = True
@@ -343,6 +501,8 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
     t_start = time.time()
     torch.manual_seed(int(config.get("seed", 42)) + rank)
     if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+        torch.cuda.init()
         torch.cuda.reset_peak_memory_stats(local_rank)
 
     device = f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu"
@@ -373,6 +533,10 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
 
     pools = load_task_pools(data_dir=data_dir, split=split, tasks=benchmarks)
 
+    use_ema = bool(config.get("use_ema", False))
+    prepend_bos = bool(config.get("prepend_bos", False))
+    max_total_length = int(config.get("max_total_length", 512))
+
     adapter = SFLMMDLMAdapter(
         SFLMConfig(
             checkpoint=checkpoint,
@@ -380,6 +544,9 @@ def evaluate(config: dict[str, Any]) -> dict[str, Any]:
             lora_enabled=False,
             torch_dtype=dtype,
             device=device,
+            use_ema=use_ema,
+            prepend_bos=prepend_bos,
+            max_total_length=max_total_length,
         )
     )
     t_load = time.time()

@@ -57,8 +57,12 @@ class SFLMConfig:
     lora_r: int = 32
     lora_alpha: int = 16
     lora_dropout: float = 0.05
+    lora_target_modules: tuple[str, ...] | str = ("attn_qkv", "attn_out")
     torch_dtype: str = "bfloat16"
     device: str = "cuda"
+    use_ema: bool = False
+    prepend_bos: bool = False
+    max_total_length: int = DEFAULT_SFLM_MAX_LENGTH
 
 
 def sha256_file(path: str | Path, chunk_size: int = 16 * 1024 * 1024) -> str:
@@ -354,6 +358,20 @@ class SFLMMDLMAdapter:
                 (k[len("module.") :] if k.startswith("module.") else k): v
                 for k, v in raw_state.items()
             }
+        if (
+            self.config.use_ema
+            and isinstance(ckpt, dict)
+            and ckpt.get("ema")
+            and ckpt["ema"].get("shadow_params")
+        ):
+            shadow_params = ckpt["ema"]["shadow_params"]
+            param_names = [n for n, p in backbone.named_parameters() if p.requires_grad]
+            if len(shadow_params) != len(param_names):
+                raise ValueError(
+                    f"EMA shadow param count ({len(shadow_params)}) != backbone ({len(param_names)})"
+                )
+            for name, tensor in zip(param_names, shadow_params):
+                stripped[name] = tensor
         backbone.load_state_dict(stripped, strict=True)
         backbone = backbone.to(device=self.config.device, dtype=compute_dtype)
 
@@ -368,11 +386,16 @@ class SFLMMDLMAdapter:
         elif self.config.lora_enabled:
             from peft import LoraConfig, get_peft_model
 
+            targets = (
+                self.config.lora_target_modules
+                if isinstance(self.config.lora_target_modules, str)
+                else list(self.config.lora_target_modules)
+            )
             lora_cfg = LoraConfig(
                 r=self.config.lora_r,
                 lora_alpha=self.config.lora_alpha,
                 lora_dropout=self.config.lora_dropout,
-                target_modules=["attn_qkv", "attn_out"],
+                target_modules=targets,
                 bias="none",
             )
             backbone = get_peft_model(backbone, lora_cfg)
@@ -389,9 +412,17 @@ class SFLMMDLMAdapter:
             yield
 
     def encode_prompt(self, prompt: str) -> list[int]:
+        """Encode prompt string, optionally prepending BOS to match native TinyGSM mdlm.ckpt."""
+
+        if self.config.prepend_bos:
+            bos_id = int(self.tokenizer.bos_token_id if self.tokenizer.bos_token_id is not None else 0)
+            ids = list(self.tokenizer.encode(prompt, add_special_tokens=False))
+            return ids if (ids and ids[0] == bos_id) else [bos_id] + ids
         return list(self.tokenizer.encode(prompt, add_special_tokens=True))
 
     def decode(self, token_ids: Sequence[int]) -> str:
+        """Decode generated response tokens while stripping MASK/PAD and stopping at first EOS."""
+
         filtered: list[int] = []
         eos_id = self.tokenizer.eos_token_id
         for t in token_ids:
@@ -399,8 +430,10 @@ class SFLMMDLMAdapter:
             if tid == self.mask_token_id or tid == DEFAULT_SFLM_PAD_TOKEN_ID:
                 continue
             if eos_id is not None and tid == int(eos_id):
-                break
-            if tid < self.tokenizer.vocab_size:
+                if filtered:
+                    break
+                continue
+            if 0 <= tid < self.tokenizer.vocab_size:
                 filtered.append(tid)
         return self.tokenizer.decode(filtered, skip_special_tokens=True)
 
@@ -413,9 +446,9 @@ class SFLMMDLMAdapter:
         block_length: int | None = None,
         temperature: float = 0.0,
         remasking: str = "low_confidence",
-        max_total_length: int = DEFAULT_SFLM_MAX_LENGTH,
+        max_total_length: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Batched masked diffusion sampling for fast evaluation on RTX 3050."""
+        """Batched masked diffusion sampling over a bounded ``max_total_length`` canvas."""
 
         import torch
         import torch.nn.functional as F
@@ -423,14 +456,17 @@ class SFLMMDLMAdapter:
         if not prompts:
             return []
 
+        eff_max_total = int(
+            max_total_length if max_total_length is not None else self.config.max_total_length
+        )
         encoded = [self.encode_prompt(p) for p in prompts]
         eos_id = int(self.tokenizer.eos_token_id or 0)
         prompt_lens: list[int] = []
         sample_new: list[int] = []
         sample_ends: list[int] = []
         for ids in encoded:
-            plen = min(len(ids), max_total_length - 1)
-            eff_new_b = min(int(max_new_tokens), max(1, int(max_total_length) - plen))
+            plen = min(len(ids), eff_max_total - 1)
+            eff_new_b = min(int(max_new_tokens), max(1, eff_max_total - plen))
             prompt_lens.append(plen)
             sample_new.append(eff_new_b)
             sample_ends.append(plen + eff_new_b)
@@ -523,7 +559,7 @@ class SFLMMDLMAdapter:
         temperature: float = 1.0,
         remasking: str = "random",
         prompt_id: str = "prompt",
-        max_total_length: int = DEFAULT_SFLM_MAX_LENGTH,
+        max_total_length: int | None = None,
     ) -> list[GenerationRecord]:
         """Masked diffusion sampling matching the shared experiment protocol."""
 
@@ -533,10 +569,13 @@ class SFLMMDLMAdapter:
         if len(prompts) != 1:
             raise ValueError("generate_with_record expects a single prompt per call")
 
+        eff_max_total = int(
+            max_total_length if max_total_length is not None else self.config.max_total_length
+        )
         prompt_ids = self.encode_prompt(prompts[0])
-        prompt_len = min(len(prompt_ids), max_total_length - 1)
+        prompt_len = min(len(prompt_ids), eff_max_total - 1)
         prompt_ids = prompt_ids[:prompt_len]
-        eff_new = min(int(max_new_tokens), max(1, int(max_total_length) - prompt_len))
+        eff_new = min(int(max_new_tokens), max(1, eff_max_total - prompt_len))
         total_len = prompt_len + eff_new
         eff_block = int(block_length) if block_length is not None else eff_new
         eff_block = max(1, min(eff_block, eff_new))

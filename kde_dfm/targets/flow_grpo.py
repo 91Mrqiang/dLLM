@@ -35,6 +35,7 @@ class FlowGRPOConfig:
     time_weighting: str = "uniform"  # uniform | inv_t | sqrt_t | sqrt_1_minus_t
     log_ratio_clip: float = 20.0
     kl_estimator: str = "k3"  # k3 (Schulman) | linear
+    granularity: str = "sequence"  # sequence (mean over M) | token (per-masked-token PPO & KL)
 
 
 @dataclass
@@ -109,6 +110,41 @@ def sample_masked_inputs(
     masked_positions = torch.nonzero(resp_mask, as_tuple=False).squeeze(-1) + int(prompt_length)
     masked_ids[masked_positions] = int(mask_token_id)
     return masked_ids, masked_positions
+
+
+def masked_token_log_probs(
+    logits,
+    target_token_ids,
+    masked_positions,
+):
+    """Compute per-token log-probabilities ``[M]`` of ``target_token_ids`` at ``masked_positions``.
+
+    Module role:
+        Core primitive for token-level Flow-GRPO / diffu-GRPO where each masked position ``m``
+        gets its own importance ratio ``r_m = exp(log p_cur[m] - log p_old[m])`` and unbiased
+        per-token Schulman k3 KL divergence (preventing cross-token error cancellation).
+
+    Args:
+        logits: Float tensor ``[L, V]`` for a single sequence.
+        target_token_ids: Long tensor ``[L]`` (clean rollout tokens).
+        masked_positions: Long tensor ``[M]`` of masked indices.
+
+    Returns:
+        Float32 tensor ``[M]`` containing ``log p_theta(y_m | x_t)`` at each masked position.
+    """
+
+    torch = _require_torch()
+    if logits.ndim != 2:
+        raise ValueError(f"masked_token_log_probs expects 2D logits [L, V], got {tuple(logits.shape)}")
+    positions = torch.as_tensor(masked_positions, dtype=torch.long, device=logits.device)
+    if positions.numel() == 0:
+        raise ValueError("masked_positions must be non-empty")
+
+    selected_logits = logits.index_select(0, positions).float()
+    targets = torch.as_tensor(target_token_ids, dtype=torch.long, device=logits.device).index_select(
+        0, positions
+    )
+    return -torch.nn.functional.cross_entropy(selected_logits, targets, reduction="none")
 
 
 def masked_sequence_log_prob(

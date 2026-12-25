@@ -1,0 +1,26 @@
+# Single-Task Test Evaluation Config: Compact 9-line Sudoku (N=500)
+seed: 42
+checkpoint: runs/sft_sflm_2task_a800/checkpoints/best
+adapter_path: null
+data_dir: data/mixture_v1.1_sft
+output_dir: runs/single_task/eval_sudoku
+torch_dtype: bfloat16
+
+benchmarks:
+  - sudoku
+
+split: test
+samples_per_task: 0
+batch_size: 64
+denoising_steps: 128
+block_length: 32
+max_new_tokens: 128
+task_max_new_tokens:
+  sudoku: 128
+temperature: 0.0
+remasking: low_confidence
+use_tinygsm_format: false
+
+pass_at_k_prompts: 100
+pass_at_k_samples: 4
+case_study_count: 20

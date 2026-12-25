@@ -246,6 +246,7 @@ def evaluate_val_loss_and_gen(
     world_size: int,
     seed: int,
     use_bf16: bool,
+    tasks: tuple[str, ...] = TASK_ORDER,
 ) -> dict[str, float]:
     """Compute distributed validation masked CE loss and optional val pass@1."""
 
@@ -256,7 +257,7 @@ def evaluate_val_loss_and_gen(
     autocast_enabled = bool(use_bf16 and device_type == "cuda")
 
     val_items: list[tuple[str, dict[str, Any]]] = []
-    for task in TASK_ORDER:
+    for task in tasks:
         val_items.extend((task, r) for r in val_pools.get(task, []))
     rank_val = val_items[rank::world_size]
 
@@ -297,8 +298,8 @@ def evaluate_val_loss_and_gen(
     metrics: dict[str, float] = {"val_loss": val_loss}
 
     if gen_samples_per_task > 0:
-        local_task_hits: dict[str, list[float]] = {t: [] for t in TASK_ORDER}
-        for task in TASK_ORDER:
+        local_task_hits: dict[str, list[float]] = {t: [] for t in tasks}
+        for task in tasks:
             subset = val_pools.get(task, [])[:gen_samples_per_task][rank::world_size]
             task_new = int((gen_task_max_new_tokens or {}).get(task, gen_max_new_tokens))
             for start in range(0, len(subset), batch_size):
@@ -322,7 +323,7 @@ def evaluate_val_loss_and_gen(
 
             gathered: list[dict[str, list[float]]] = [None] * world_size  # type: ignore[list-item]
             dist.all_gather_object(gathered, local_task_hits)
-            merged: dict[str, list[float]] = {t: [] for t in TASK_ORDER}
+            merged: dict[str, list[float]] = {t: [] for t in tasks}
             for shard in gathered:
                 for t, vals in shard.items():
                     merged[t].extend(vals)
@@ -330,7 +331,7 @@ def evaluate_val_loss_and_gen(
             merged = local_task_hits
 
         task_accs: list[float] = []
-        for task in TASK_ORDER:
+        for task in tasks:
             vals = merged[task]
             acc = float(np.mean(vals)) if vals else 0.0
             metrics[f"val_pass1_{task}"] = acc
@@ -343,6 +344,7 @@ def evaluate_val_loss_and_gen(
 
 def validate_sft_setup(config: dict[str, Any]) -> dict[str, Any]:
     data_dir = Path(config["data"]["data_dir"])
+    tasks = tuple(str(t) for t in (config["data"].get("tasks") or TASK_ORDER))
     train_pools = load_task_pools(data_dir=data_dir, split="train")
     val_pools = load_task_pools(data_dir=data_dir, split="val")
     return {
@@ -350,8 +352,9 @@ def validate_sft_setup(config: dict[str, Any]) -> dict[str, Any]:
         "model_checkpoint": config["model"]["name_or_path"],
         "lora_enabled": bool(config["model"].get("lora", {}).get("enabled", False)),
         "data_dir": str(data_dir),
-        "train_pool_sizes": {k: len(v) for k, v in train_pools.items()},
-        "val_pool_sizes": {k: len(v) for k, v in val_pools.items()},
+        "tasks": list(tasks),
+        "train_pool_sizes": {k: len(train_pools[k]) for k in tasks if k in train_pools},
+        "val_pool_sizes": {k: len(val_pools[k]) for k in tasks if k in val_pools},
         "epochs": int(config["training"]["epochs"]),
         "samples_per_task_per_epoch": int(config["data"].get("samples_per_task_per_epoch", 6000)),
         "per_device_batch_size": int(config["training"]["per_device_batch_size"]),
@@ -386,6 +389,7 @@ def train_sft(config: dict[str, Any]) -> None:
     lora_cfg = model_cfg.get("lora", {})
 
     data_dir = Path(data_cfg["data_dir"])
+    tasks = tuple(str(t) for t in (data_cfg.get("tasks") or TASK_ORDER))
     train_pools = load_task_pools(data_dir=data_dir, split="train")
     val_pools = load_task_pools(data_dir=data_dir, split="val")
 
@@ -428,7 +432,7 @@ def train_sft(config: dict[str, Any]) -> None:
     )
 
     # Estimate total optimizer steps for cosine schedule
-    est_per_epoch = samples_per_task * len(TASK_ORDER)
+    est_per_epoch = samples_per_task * len(tasks)
     est_per_rank = math.ceil(est_per_epoch / world_size)
     est_batches = math.ceil(est_per_rank / batch_size)
     total_optim_steps = max(1, epochs * math.ceil(est_batches / grad_accum))
@@ -455,7 +459,7 @@ def train_sft(config: dict[str, Any]) -> None:
     for epoch in range(epochs):
         t0 = time.time()
         epoch_examples = build_epoch_examples(
-            train_pools, samples_per_task=samples_per_task, seed=seed, epoch=epoch
+            train_pools, samples_per_task=samples_per_task, seed=seed, epoch=epoch, tasks=tasks
         )
         # Pad evenly across DDP ranks so every rank executes the exact same number of batches
         rem = len(epoch_examples) % world_size
@@ -541,6 +545,7 @@ def train_sft(config: dict[str, Any]) -> None:
             world_size=world_size,
             seed=seed + epoch,
             use_bf16=use_bf16,
+            tasks=tasks,
         )
 
         is_best_loss = val_metrics["val_loss"] < best_val_loss
@@ -569,14 +574,14 @@ def train_sft(config: dict[str, Any]) -> None:
             }
             with metrics_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            task_str = ", ".join(
+                f"{t}={val_metrics.get(f'val_pass1_{t}', 0.0):.3f}" for t in tasks
+            )
             print(
                 f"[SFT Epoch {epoch}/{epochs - 1}] step={global_step} lr={row['lr']:.2e} "
                 f"train_loss={avg_train_loss:.4f} val_loss={val_metrics['val_loss']:.4f} "
                 f"val_pass1={val_metrics.get('val_pass1_avg', 0.0):.4f} "
-                f"(gsm8k={val_metrics.get('val_pass1_gsm8k', 0.0):.3f}, "
-                f"math={val_metrics.get('val_pass1_math500', 0.0):.3f}, "
-                f"cd={val_metrics.get('val_pass1_countdown', 0.0):.3f}, "
-                f"sudoku={val_metrics.get('val_pass1_sudoku', 0.0):.3f}) "
+                f"({task_str}) "
                 f"{row['elapsed_sec']}s",
                 flush=True,
             )

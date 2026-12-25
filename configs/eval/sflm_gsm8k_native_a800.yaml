@@ -1,0 +1,29 @@
+# Native TinyGSM Test Evaluation Config: GSM8K (Full Test N=1319, max_length=256, NFE=64)
+seed: 42
+checkpoint: checkpoints/base/sflm/tinygsm/mdlm.ckpt
+adapter_path: null
+use_ema: true
+prepend_bos: true
+max_total_length: 256
+data_dir: data/mixture_v1.1_sft
+output_dir: runs/gsm8k_native/eval_base_gsm8k
+torch_dtype: bfloat16
+
+benchmarks:
+  - gsm8k
+
+split: test
+samples_per_task: 0
+batch_size: 64
+denoising_steps: 64
+block_length: null
+max_new_tokens: 256
+task_max_new_tokens:
+  gsm8k: 256
+temperature: 0.0
+remasking: low_confidence
+use_tinygsm_format: true
+
+pass_at_k_prompts: 200
+pass_at_k_samples: 4
+case_study_count: 20

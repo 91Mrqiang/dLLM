@@ -1,0 +1,78 @@
+# Native TinyGSM KDE-CE Config: GSM8K (Direct RL from Pretrained EMA mdlm.ckpt, No SFT)
+# Decoding protocol locked to user-selected optimal fast group: max_length=256, NFE=64.
+# Identical base model, rollout budget, and verifier as flow_grpo_gsm8k_native_a800.yaml.
+
+seed: 42
+run_name: kde_ce_gsm8k_native_a800
+output_dir: runs/gsm8k_native/kde_ce_gsm8k_a800
+
+model:
+  family: sflm_mdlm
+  name_or_path: checkpoints/base/sflm/tinygsm/mdlm.ckpt
+  tokenizer_name: HuggingFaceTB/SmolLM-135M
+  quantization: none
+  torch_dtype: bfloat16
+  mask_token_id: 49153
+  use_ema: true
+  prepend_bos: true
+  max_total_length: 256
+  lora:
+    enabled: true
+    r: 32
+    alpha: 64
+    dropout: 0.05
+
+mixture:
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
+  tasks:
+    - name: gsm8k
+      samples_per_round: 256        # 256 x 8 = 2,048 rollouts/round (matched to Flow-GRPO)
+      max_new_tokens: 256           # Bounded to max_total_length=256 canvas
+
+rollouts:
+  group_size: 8
+  rollout_prompt_batch_size: 8      # 64 parallel sequences on A800 80GB
+  denoising_steps: 64               # User-specified NFE=64
+  block_length: null                # Full-canvas confidence decoding (matches zero-shot repro)
+  temperature: 1.0                  # Matched exploration temperature (50% active groups)
+  remasking: low_confidence
+  use_tinygsm_format: true          # Official [BOS] + question.strip() + '\\n' + sandbox Python exec
+
+objective:
+  variant: kde_ce
+  beta: 3.0
+  bandwidth: 0.12                   # Tight Hamming kernel for Python solution modes without syntax blur
+  epsilon: 0.0                      # Exact sparse KDE-CE over 49,154 vocab (no uniform dilution)
+  lambda_kl: 0.20                   # Strong KL anchor to frozen EMA reference
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  num_mask_samples: 4
+  min_mask_ratio: 0.15
+  max_mask_ratio: 0.95
+  skip_zero_std_groups: true
+  anchor_mode: positive_or_all      # Anchors masked states on winning Python programs
+
+training:
+  rounds: 10
+  epochs_per_round: 2
+  learning_rate: 1.2e-5
+  lr_schedule: cosine
+  min_lr_ratio: 0.15
+  warmup_rounds: 0
+  weight_decay: 0.01
+  per_device_batch_size: 1
+  global_batch_size: 32
+  gradient_accumulation_steps: 32
+  max_grad_norm: 1.0
+  distributed: none
+  num_devices: 1
+
+evaluation:
+  split: val
+  val_samples_per_task: 256         # Held-out GSM8K val for checkpoints/best selection
+  val_batch_size: 64
+  denoising_steps: 64
+  block_length: null
+  temperature: 0.0
+  remasking: low_confidence

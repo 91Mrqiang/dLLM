@@ -1,31 +1,27 @@
 seed: 42
-checkpoint: runs/sft_sflm_a800/checkpoints/best
+checkpoint: runs/sft_sflm_2task_a800/checkpoints/best
 adapter_path: null
 data_dir: data/mixture_v1.1_sft
-output_dir: runs/eval_sflm_sft_a800
+output_dir: runs/eval_sflm_sft_2task_a800
 torch_dtype: bfloat16
 
 benchmarks:
-  - gsm8k
-  - math500
   - countdown
   - sudoku
 
 split: test
 samples_per_task: 0
-batch_size: 64                    # ~8 GB VRAM on A800 80GB (~3-4x faster eval)
+batch_size: 64                    # ~4 GB VRAM on A800 80GB (~3 min full 2-task test eval)
 denoising_steps: 128
 block_length: 32
-max_new_tokens: 192
+max_new_tokens: 128
 task_max_new_tokens:
-  gsm8k: 192
-  math500: 224
   countdown: 64
   sudoku: 128
 temperature: 0.0
 remasking: low_confidence
 use_tinygsm_format: false
 
-pass_at_k_prompts: 50
+pass_at_k_prompts: 100
 pass_at_k_samples: 4
 case_study_count: 20

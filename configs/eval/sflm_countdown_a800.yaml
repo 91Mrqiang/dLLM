@@ -1,0 +1,26 @@
+# Single-Task Test Evaluation Config: Countdown (N=500)
+seed: 42
+checkpoint: runs/sft_sflm_2task_a800/checkpoints/best
+adapter_path: null
+data_dir: data/mixture_v1.1_sft
+output_dir: runs/single_task/eval_countdown
+torch_dtype: bfloat16
+
+benchmarks:
+  - countdown
+
+split: test
+samples_per_task: 0
+batch_size: 64
+denoising_steps: 128
+block_length: 32
+max_new_tokens: 64
+task_max_new_tokens:
+  countdown: 64
+temperature: 0.0
+remasking: low_confidence
+use_tinygsm_format: false
+
+pass_at_k_prompts: 100
+pass_at_k_samples: 4
+case_study_count: 20

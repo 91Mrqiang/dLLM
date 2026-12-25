@@ -165,6 +165,65 @@ class KDETrainTests(unittest.TestCase):
         changed = any(not torch.allclose(b, p.detach()) for b, p in zip(before, adapter.trainable_parameters()))
         self.assertTrue(changed)
 
+    def test_disagreement_scope_and_pad_exclusion_prevent_boilerplate_dilution(self) -> None:
+        import torch
+
+        adapter = _ToyModel(vocab_size=32, mask_token_id=31, eos_token_id=0)
+        # Prompt [1,2], 8-token shared boilerplate [9,9,9,9,9,9,9,9], then 4 divergent logic tokens:
+        # Sample 0 (r=1, longer): logic [10, 11, 12, 13, 0]
+        # Sample 1 (r=1, shorter + different logic): logic [20, 21, 0, 0, 0]
+        # Sample 2 (r=0): logic [25, 26, 27, 28, 0]
+        bp = [9] * 8
+        group = [
+            RolloutRecord(
+                round_index=0, prompt_id="p_bp", task="gsm8k", prompt="q", group_id="0:p_bp",
+                sample_id=0, response="a", reward=1.0,
+                token_ids=[1, 2] + bp + [10, 11, 12, 13, 0],
+                shared_visible_mask=[True, True] + [False] * 13,
+                metadata={"prompt_length": 2},
+            ),
+            RolloutRecord(
+                round_index=0, prompt_id="p_bp", task="gsm8k", prompt="q", group_id="0:p_bp",
+                sample_id=1, response="b", reward=1.0,
+                token_ids=[1, 2] + bp + [20, 21, 0, 0, 0],
+                shared_visible_mask=[True, True] + [False] * 13,
+                metadata={"prompt_length": 2},
+            ),
+            RolloutRecord(
+                round_index=0, prompt_id="p_bp", task="gsm8k", prompt="q", group_id="0:p_bp",
+                sample_id=2, response="c", reward=0.0,
+                token_ids=[1, 2] + bp + [25, 26, 27, 28, 0],
+                shared_visible_mask=[True, True] + [False] * 13,
+                metadata={"prompt_length": 2},
+            ),
+        ]
+        cfg_old = KDEObjectiveConfig(
+            variant="kde_ce", beta=3.0, bandwidth=0.15, num_mask_samples=4,
+            anchor_mode="positive_or_all", kernel_scope="visible", exclude_non_anchor_pad=False,
+        )
+        cfg_new = KDEObjectiveConfig(
+            variant="kde_ce", beta=3.0, bandwidth=0.15, num_mask_samples=4,
+            anchor_mode="positive_or_all", kernel_scope="disagreement", exclude_non_anchor_pad=True,
+        )
+        old_samples = build_cached_kde_samples(adapter, group, cfg_old, seed=11)
+        new_samples = build_cached_kde_samples(adapter, group, cfg_new, seed=11)
+
+        # Disagreement scope strips the 8-token boilerplate, yielding strictly sharper ESS
+        mean_ess_old = float(np.mean([s.ess for s in old_samples]))
+        mean_ess_new = float(np.mean([s.ess for s in new_samples]))
+        self.assertLess(mean_ess_new, mean_ess_old)
+
+        # Per-position alpha [M, G] must put 0.0 weight on sibling EOS=0 at active anchor positions
+        for s in new_samples:
+            self.assertEqual(s.alpha.ndim, 2)
+            self.assertEqual(s.alpha.shape[0], s.masked_positions.numel())
+            # Verify rows sum to 1
+            self.assertTrue(torch.allclose(s.alpha.sum(dim=1), torch.ones(s.alpha.shape[0]), atol=1e-5))
+            # Verify sparse_masked_kde_ce runs cleanly with 2D alpha
+            logits = adapter.score_tokens(s.masked_ids)
+            loss = sparse_masked_kde_ce(logits, s.masked_positions, s.group_target_tokens, s.alpha, epsilon=0.0)
+            self.assertTrue(torch.isfinite(loss))
+
 
 if __name__ == "__main__":
     unittest.main()

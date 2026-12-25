@@ -34,13 +34,14 @@ from .data.datasets import DEFAULT_DATA_DIR, load_task_pools, score_response
 from .data.mixture import TASK_ORDER, build_balanced_mixture, write_manifest
 from .eval.evaluate import evaluate_prediction, format_prompt_for_sflm
 from .models.llada import LLaDAAdapter, LLaDAConfig
-from .models.sflm import SFLMConfig, SFLMMDLMAdapter
+from .models.sflm import DEFAULT_SFLM_MAX_LENGTH, DEFAULT_SFLM_PAD_TOKEN_ID, SFLMConfig, SFLMMDLMAdapter
 from .rollouts.collect import RolloutRecord, append_jsonl
 from .targets.flow_grpo import (
     FlowGRPOConfig,
     compute_time_weight,
     flow_grpo_loss,
     masked_sequence_log_prob,
+    masked_token_log_probs,
     sample_masked_inputs,
 )
 from .targets.kde import standardized_advantages
@@ -48,7 +49,12 @@ from .targets.kde import standardized_advantages
 
 @dataclass
 class CachedFlowGRPOSample:
-    """One cached masked-state training example for PPO/GRPO inner epochs."""
+    """One cached masked-state training example for PPO/GRPO inner epochs.
+
+    ``old_log_prob`` and ``ref_log_prob`` store either scalar floats (when
+    ``granularity="sequence"``) or CPU FloatTensor ``[M]`` vectors (when
+    ``granularity="token"``).
+    """
 
     prompt_id: str
     task: str
@@ -57,8 +63,8 @@ class CachedFlowGRPOSample:
     masked_positions: Any  # CPU LongTensor [M]
     advantage: float
     time_weight: float
-    old_log_prob: float
-    ref_log_prob: float | None
+    old_log_prob: Any  # float (sequence) or CPU FloatTensor [M] (token)
+    ref_log_prob: Any  # float | None (sequence) or CPU FloatTensor [M] | None (token)
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
@@ -124,6 +130,8 @@ def build_adapter(config: dict[str, Any], device: str):
             )
         )
     if family in {"sflm", "sflm_mdlm"}:
+        raw_targets = lora_cfg.get("target_modules", ["attn_qkv", "attn_out"])
+        lora_targets = raw_targets if isinstance(raw_targets, str) else tuple(str(t) for t in raw_targets)
         return SFLMMDLMAdapter(
             SFLMConfig(
                 checkpoint=str(model_cfg["name_or_path"]),
@@ -132,8 +140,12 @@ def build_adapter(config: dict[str, Any], device: str):
                 lora_r=int(lora_cfg.get("r", 32)),
                 lora_alpha=int(lora_cfg.get("alpha", 16)),
                 lora_dropout=float(lora_cfg.get("dropout", 0.05)),
+                lora_target_modules=lora_targets,
                 torch_dtype=str(model_cfg.get("torch_dtype", "bfloat16")),
                 device=device,
+                use_ema=bool(model_cfg.get("use_ema", False)),
+                prepend_bos=bool(model_cfg.get("prepend_bos", False)),
+                max_total_length=int(model_cfg.get("max_total_length", DEFAULT_SFLM_MAX_LENGTH)),
             )
         )
     raise ValueError(f"Unsupported model family: {family}")
@@ -154,6 +166,7 @@ def build_flow_grpo_config(config: dict[str, Any]) -> FlowGRPOConfig:
         max_mask_ratio=float(obj.get("max_mask_ratio", 0.95)),
         time_weighting=str(obj.get("time_weighting", "uniform")),
         kl_estimator=str(obj.get("kl_estimator", "k3")),
+        granularity=str(obj.get("granularity", "sequence")).lower(),
     )
 
 
@@ -162,18 +175,21 @@ def find_effective_response_end(
     prompt_len: int,
     eos_token_id: int | None,
 ) -> int:
-    """Return index right after the first EOS token in the response span.
+    """Return index right after the first EOS or S-FLM PAD terminator in the response span.
 
-    Keeping the first EOS token trains the stopping decision while excluding
-    dozens/hundreds of trailing EOS padding tokens from diluting masked log-probs.
+    Keeping the first terminator token trains the stopping decision while excluding
+    dozens/hundreds of trailing EOS/PAD padding tokens from diluting masked log-probs
+    and KDE Hamming distances.
     """
 
     seq_len = len(token_ids)
-    if eos_token_id is None or seq_len <= prompt_len:
+    if seq_len <= prompt_len:
         return seq_len
-    eos_id = int(eos_token_id)
+    stop_ids = {DEFAULT_SFLM_PAD_TOKEN_ID}
+    if eos_token_id is not None:
+        stop_ids.add(int(eos_token_id))
     for pos in range(prompt_len, seq_len):
-        if int(token_ids[pos]) == eos_id:
+        if int(token_ids[pos]) in stop_ids:
             return pos + 1
     return seq_len
 
@@ -243,17 +259,23 @@ def build_cached_samples(
                     device_type=device_type, dtype=torch.bfloat16, enabled=autocast_enabled
                 ):
                     old_logits = adapter.score_tokens(masked_dev)
-                    old_lp = float(
-                        masked_sequence_log_prob(old_logits, clean_dev, pos_dev).item()
-                    )
+                    if flow_cfg.granularity == "token":
+                        old_lp: Any = masked_token_log_probs(old_logits, clean_dev, pos_dev).detach().cpu()
+                    else:
+                        old_lp = float(
+                            masked_sequence_log_prob(old_logits, clean_dev, pos_dev).item()
+                        )
 
-                    ref_lp: float | None = None
+                    ref_lp: Any = None
                     if flow_cfg.lambda_kl > 0.0:
                         with adapter.reference_mode():
                             ref_logits = adapter.score_tokens(masked_dev)
-                            ref_lp = float(
-                                masked_sequence_log_prob(ref_logits, clean_dev, pos_dev).item()
-                            )
+                            if flow_cfg.granularity == "token":
+                                ref_lp = masked_token_log_probs(ref_logits, clean_dev, pos_dev).detach().cpu()
+                            else:
+                                ref_lp = float(
+                                    masked_sequence_log_prob(ref_logits, clean_dev, pos_dev).item()
+                                )
 
                 cached.append(
                     CachedFlowGRPOSample(
@@ -462,24 +484,38 @@ def run_flow_grpo_epoch(
                 device_type=device_type, dtype=torch.bfloat16, enabled=autocast_enabled
             ):
                 logits = adapter.score_tokens(masked_dev)
-                cur_lp = masked_sequence_log_prob(logits, clean_dev, pos_dev).unsqueeze(0)
-
-                old_lp = torch.tensor(
-                    [sample.old_log_prob], dtype=torch.float32, device=adapter.device
-                )
-                adv = torch.tensor(
-                    [sample.advantage], dtype=torch.float32, device=adapter.device
-                )
-                t_weight = torch.tensor(
-                    [sample.time_weight], dtype=torch.float32, device=adapter.device
-                )
-                ref_lp = (
-                    torch.tensor(
-                        [sample.ref_log_prob], dtype=torch.float32, device=adapter.device
+                if flow_cfg.granularity == "token":
+                    cur_lp = masked_token_log_probs(logits, clean_dev, pos_dev)
+                    old_lp = torch.as_tensor(
+                        sample.old_log_prob, dtype=torch.float32, device=adapter.device
                     )
-                    if sample.ref_log_prob is not None
-                    else None
-                )
+                    adv = torch.full_like(cur_lp, float(sample.advantage), dtype=torch.float32)
+                    t_weight = torch.full_like(cur_lp, float(sample.time_weight), dtype=torch.float32)
+                    ref_lp = (
+                        torch.as_tensor(
+                            sample.ref_log_prob, dtype=torch.float32, device=adapter.device
+                        )
+                        if sample.ref_log_prob is not None
+                        else None
+                    )
+                else:
+                    cur_lp = masked_sequence_log_prob(logits, clean_dev, pos_dev).unsqueeze(0)
+                    old_lp = torch.tensor(
+                        [sample.old_log_prob], dtype=torch.float32, device=adapter.device
+                    )
+                    adv = torch.tensor(
+                        [sample.advantage], dtype=torch.float32, device=adapter.device
+                    )
+                    t_weight = torch.tensor(
+                        [sample.time_weight], dtype=torch.float32, device=adapter.device
+                    )
+                    ref_lp = (
+                        torch.tensor(
+                            [sample.ref_log_prob], dtype=torch.float32, device=adapter.device
+                        )
+                        if sample.ref_log_prob is not None
+                        else None
+                    )
 
                 out = flow_grpo_loss(
                     cur_lp,
@@ -514,6 +550,148 @@ def run_flow_grpo_epoch(
     return metrics
 
 
+def compute_round_lr(
+    base_lr: float,
+    round_idx: int,
+    total_rounds: int,
+    *,
+    schedule: str = "constant",
+    min_lr_ratio: float = 0.1,
+    warmup_rounds: int = 0,
+) -> float:
+    """Compute the round-level learning rate to prevent late-round RL overfitting.
+
+    Module role:
+        Shared round-level LR scheduler used by both ``train_flow_grpo`` and ``train_kde``.
+        Early rounds use higher LR to discover better policies; later rounds decay smoothly
+        (under ``schedule="cosine"``) so KL divergence stabilizes instead of overshooting.
+
+    Args:
+        base_lr: Initial/peak learning rate from ``training.learning_rate`` (float > 0).
+        round_idx: Zero-based index of the current RL round (0 <= round_idx < total_rounds).
+        total_rounds: Total number of RL rounds configured in ``training.rounds``.
+        schedule: ``"constant"`` (legacy flat LR) or ``"cosine"`` (cosine annealing to
+            ``base_lr * min_lr_ratio``).
+        min_lr_ratio: Floor ratio relative to ``base_lr`` at the final round (default 0.1).
+        warmup_rounds: Optional number of initial rounds using linear warmup before decay.
+
+    Returns:
+        Scalar float learning rate to assign to all optimizer param groups for ``round_idx``.
+    """
+
+    lr = float(base_lr)
+    mode = str(schedule).strip().lower()
+    if mode == "constant" or total_rounds <= 1:
+        return lr
+    if mode != "cosine":
+        raise ValueError(f"Unsupported lr_schedule: {schedule!r} (expected 'constant' or 'cosine')")
+
+    warmup = max(0, min(int(warmup_rounds), total_rounds - 1))
+    if warmup > 0 and round_idx < warmup:
+        return lr * float(round_idx + 1) / float(warmup + 1)
+
+    decay_span = max(1, total_rounds - 1 - warmup)
+    progress = min(max(float(round_idx - warmup) / float(decay_span), 0.0), 1.0)
+    floor = min(max(float(min_lr_ratio), 0.0), 1.0)
+    cosine_mult = floor + 0.5 * (1.0 - floor) * (1.0 + math.cos(math.pi * progress))
+    return lr * cosine_mult
+
+
+def evaluate_policy_on_val(
+    adapter,
+    val_pools: dict[str, list[dict[str, Any]]],
+    *,
+    tasks: tuple[str, ...],
+    task_max_tokens: dict[str, int],
+    samples_per_task: int,
+    batch_size: int,
+    denoising_steps: int,
+    block_length: int | None,
+    temperature: float,
+    remasking: str,
+    use_tinygsm_format: bool,
+    rank: int,
+    world_size: int,
+) -> dict[str, float]:
+    """Evaluate greedy/deterministic pass@1 and format validity on the held-out val split.
+
+    Module role:
+        Called at the end of every RL round by both Flow-GRPO and KDE-CE to track
+        generalization without touching the test split and to select ``checkpoints/best``.
+
+    Args:
+        adapter: Loaded model adapter exposing ``.model`` and ``.generate_batch(...)``.
+        val_pools: Mapping ``{task_name: list[record_dict]}`` loaded from ``*_val.jsonl``.
+        tasks: Ordered tuple of active task names to evaluate.
+        task_max_tokens: Mapping ``{task_name: max_new_tokens}`` per task.
+        samples_per_task: Number of held-out validation prompts per task (0 disables eval).
+        batch_size: Parallel generation batch size on GPU.
+        denoising_steps: Number of masked diffusion denoising steps during evaluation.
+        block_length: Optional semi-autoregressive block length (e.g. 32).
+        temperature: Sampling temperature (0.0 for greedy deterministic decoding).
+        remasking: Remasking strategy (typically ``"low_confidence"``).
+        use_tinygsm_format: Whether to format math prompts as TinyGSM Python stubs.
+        rank: Current DDP rank index.
+        world_size: Total number of DDP processes.
+
+    Returns:
+        Dictionary containing per-task ``val_pass1_<task>``, ``val_format_valid_<task>``,
+        and macro-averaged ``val_pass1_avg`` and ``val_format_valid_avg``. Empty dict if
+        ``samples_per_task <= 0``.
+    """
+
+    if samples_per_task <= 0:
+        return {}
+
+    adapter.model.eval()
+    local_hits: dict[str, list[float]] = {t: [] for t in tasks}
+    local_fmts: dict[str, list[float]] = {t: [] for t in tasks}
+    for task in tasks:
+        subset = val_pools.get(task, [])[:samples_per_task][rank::world_size]
+        max_new = int(task_max_tokens.get(task, 192))
+        for start in range(0, len(subset), batch_size):
+            recs = subset[start : start + batch_size]
+            prompts = [
+                format_prompt_for_sflm(task, r) if use_tinygsm_format else str(r["prompt"])
+                for r in recs
+            ]
+            outs = adapter.generate_batch(
+                prompts,
+                max_new_tokens=max_new,
+                denoising_steps=denoising_steps,
+                block_length=block_length,
+                temperature=temperature,
+                remasking=remasking,
+            )
+            for rec, out in zip(recs, outs):
+                resp = str(out["response_text"])
+                ev = evaluate_prediction(task, resp, rec)
+                hit = float(ev["reward"]) if use_tinygsm_format else float(score_response(task, resp, rec))
+                local_hits[task].append(hit)
+                local_fmts[task].append(1.0 if ev.get("format_valid", False) else 0.0)
+
+    merged_hits = gather_task_rewards(local_hits, world_size=world_size)
+    merged_fmts = gather_task_rewards(local_fmts, world_size=world_size)
+    metrics: dict[str, float] = {}
+    accs: list[float] = []
+    fmts: list[float] = []
+    for task in tasks:
+        vals = merged_hits.get(task, [])
+        acc = float(np.mean(vals)) if vals else 0.0
+        metrics[f"val_pass1_{task}"] = acc
+        if vals:
+            accs.append(acc)
+
+        fvals = merged_fmts.get(task, [])
+        fmt = float(np.mean(fvals)) if fvals else 0.0
+        metrics[f"val_format_valid_{task}"] = fmt
+        if fvals:
+            fmts.append(fmt)
+    metrics["val_pass1_avg"] = float(np.mean(accs)) if accs else 0.0
+    metrics["val_format_valid_avg"] = float(np.mean(fmts)) if fmts else 0.0
+    return metrics
+
+
 def validate_flow_grpo_setup(config: dict[str, Any]) -> dict[str, Any]:
     """Validate config & dataset availability on CPU without loading any model."""
 
@@ -525,6 +703,7 @@ def validate_flow_grpo_setup(config: dict[str, Any]) -> dict[str, Any]:
     data_dir = Path(config["mixture"].get("data_dir", DEFAULT_DATA_DIR))
     pools = load_task_pools(data_dir=data_dir, split="train")
     tasks_cfg = config["mixture"]["tasks"]
+    active_tasks = tuple(str(t["name"]) for t in tasks_cfg)
     group_size = int(config["rollouts"]["group_size"])
     rounds = int(config["training"]["rounds"])
     flow_cfg = build_flow_grpo_config(config)
@@ -536,10 +715,13 @@ def validate_flow_grpo_setup(config: dict[str, Any]) -> dict[str, Any]:
         "model_family": config["model"]["family"],
         "model_path": config["model"]["name_or_path"],
         "data_dir": str(data_dir),
-        "train_pool_sizes": {k: len(v) for k, v in pools.items()},
+        "tasks": list(active_tasks),
+        "train_pool_sizes": {k: len(pools[k]) for k in active_tasks if k in pools},
         "rounds": rounds,
         "epochs_per_round": int(train_cfg.get("epochs_per_round", 2)),
         "learning_rate": float(train_cfg.get("learning_rate", 4e-5)),
+        "lr_schedule": str(train_cfg.get("lr_schedule", "constant")),
+        "min_lr_ratio": float(train_cfg.get("min_lr_ratio", 0.1)),
         "global_batch_size": train_cfg.get("global_batch_size"),
         "prompts_per_round": per_round_prompts,
         "group_size": group_size,
@@ -572,10 +754,15 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
 
     data_dir = Path(config["mixture"].get("data_dir", DEFAULT_DATA_DIR))
     pools = load_task_pools(data_dir=data_dir, split="train")
+    active_tasks = tuple(str(t["name"]) for t in config["mixture"]["tasks"])
     task_max_tokens = {
         str(t["name"]): int(t.get("max_new_tokens", 256)) for t in config["mixture"]["tasks"]
     }
     samples_per_task = int(config["mixture"]["tasks"][0]["samples_per_round"])
+
+    eval_cfg = config.get("evaluation", {})
+    val_samples_per_task = int(eval_cfg.get("val_samples_per_task", 0))
+    val_pools = load_task_pools(data_dir=data_dir, split="val") if val_samples_per_task > 0 else {}
 
     flow_cfg = build_flow_grpo_config(config)
     rollout_cfg = config["rollouts"]
@@ -590,9 +777,14 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
             find_unused_parameters=False,
         )
 
+    base_lr = float(train_cfg.get("learning_rate", 1e-5))
+    lr_schedule = str(train_cfg.get("lr_schedule", "constant"))
+    min_lr_ratio = float(train_cfg.get("min_lr_ratio", 0.1))
+    warmup_rounds = int(train_cfg.get("warmup_rounds", 0))
+
     optimizer = torch.optim.AdamW(
         adapter.trainable_parameters(),
-        lr=float(train_cfg.get("learning_rate", 1e-5)),
+        lr=base_lr,
         weight_decay=float(train_cfg.get("weight_decay", 0.01)),
     )
 
@@ -604,8 +796,9 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
         eff_global = int(train_cfg.get("per_device_batch_size", 1)) * grad_accum * world_size
         print(
             f"[Flow-GRPO] world_size={world_size} grad_accum={grad_accum} "
-            f"effective_global_batch={eff_global} lr={train_cfg.get('learning_rate')} "
-            f"lambda_kl={flow_cfg.lambda_kl} clip=({flow_cfg.clip_eps}, {flow_cfg.clip_eps_high or flow_cfg.clip_eps})",
+            f"effective_global_batch={eff_global} lr={base_lr} ({lr_schedule}, min_ratio={min_lr_ratio}) "
+            f"granularity={flow_cfg.granularity} lambda_kl={flow_cfg.lambda_kl} "
+            f"clip=({flow_cfg.clip_eps}, {flow_cfg.clip_eps_high or flow_cfg.clip_eps})",
             flush=True,
         )
     skip_zero_std = bool(config["objective"].get("skip_zero_std_groups", True))
@@ -618,15 +811,26 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
         rollout_cfg.get("use_tinygsm_format", model_family in {"sflm", "sflm_mdlm"})
     )
     metrics_path = output_root / "metrics.jsonl"
+    best_val_pass1 = -1.0
 
     for round_idx in range(rounds):
         t0 = time.time()
+        round_lr = compute_round_lr(
+            base_lr,
+            round_idx,
+            rounds,
+            schedule=lr_schedule,
+            min_lr_ratio=min_lr_ratio,
+            warmup_rounds=warmup_rounds,
+        )
+        for group in optimizer.param_groups:
+            group["lr"] = round_lr
         mixture = build_balanced_mixture(
             pools,
             samples_per_task=samples_per_task,
             seed=seed,
             round_index=round_idx,
-            task_order=TASK_ORDER,
+            task_order=active_tasks,
         )
         if is_main:
             write_manifest(
@@ -642,11 +846,11 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
         round_rollouts_path = output_root / "rollouts" / f"round_{round_idx}_rank_{rank}.jsonl"
 
         all_cached: list[CachedFlowGRPOSample] = []
-        task_rewards: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
-        task_uniques: dict[str, list[float]] = {task: [] for task in TASK_ORDER}
+        task_rewards: dict[str, list[float]] = {task: [] for task in active_tasks}
+        task_uniques: dict[str, list[float]] = {task: [] for task in active_tasks}
 
         # Group by task (and sort by prompt length) so multi-prompt rollout batching minimizes padding
-        by_task: dict[str, list[tuple[int, Any, str]]] = {t: [] for t in TASK_ORDER}
+        by_task: dict[str, list[tuple[int, Any, str]]] = {t: [] for t in active_tasks}
         for item_idx, item in enumerate(rank_items):
             p_text = (
                 format_prompt_for_sflm(item.task, item.payload)
@@ -655,7 +859,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
             )
             by_task.setdefault(item.task, []).append((item_idx, item, p_text))
 
-        for task in TASK_ORDER:
+        for task in active_tasks:
             task_entries = by_task.get(task, [])
             if not task_entries:
                 continue
@@ -746,6 +950,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                 log_row = {
                     "round": round_idx,
                     "epoch": epoch,
+                    "lr": round_lr,
                     "world_size": world_size,
                     "grad_accum": grad_accum,
                     "elapsed_sec": round(time.time() - t0, 2),
@@ -757,6 +962,7 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                     handle.write(json.dumps(log_row, ensure_ascii=False) + "\n")
                 print(
                     f"[Round {round_idx} | Epoch {epoch}] "
+                    f"lr={round_lr:.2e} "
                     f"loss={epoch_metrics['loss']:.4f} "
                     f"pg={epoch_metrics['pg_loss']:.4f} "
                     f"kl={epoch_metrics['kl_loss']:.4f} "
@@ -769,9 +975,52 @@ def train_flow_grpo(config: dict[str, Any]) -> None:
                     flush=True,
                 )
 
+        val_metrics = evaluate_policy_on_val(
+            adapter,
+            val_pools,
+            tasks=active_tasks,
+            task_max_tokens=task_max_tokens,
+            samples_per_task=val_samples_per_task,
+            batch_size=int(eval_cfg.get("val_batch_size", 64)),
+            denoising_steps=int(eval_cfg.get("denoising_steps", 128)),
+            block_length=eval_cfg.get("block_length", 32),
+            temperature=float(eval_cfg.get("temperature", 0.0)),
+            remasking=str(eval_cfg.get("remasking", "low_confidence")),
+            use_tinygsm_format=use_tinygsm_format,
+            rank=rank,
+            world_size=world_size,
+        )
+        is_best_round = False
+        if val_metrics:
+            cur_val = float(val_metrics.get("val_pass1_avg", 0.0))
+            if cur_val > best_val_pass1:
+                best_val_pass1 = cur_val
+                is_best_round = True
+
         if is_main:
             ckpt_dir = output_root / "checkpoints" / f"round_{round_idx}"
             adapter.save_pretrained(ckpt_dir)
+            if val_metrics:
+                val_row = {
+                    "round": round_idx,
+                    "event": "val",
+                    "is_best": is_best_round,
+                    **val_metrics,
+                }
+                with metrics_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(val_row, ensure_ascii=False) + "\n")
+                val_str = ", ".join(
+                    f"{t}={val_metrics.get(f'val_pass1_{t}', 0.0):.3f}"
+                    f"(fmt={val_metrics.get(f'val_format_valid_{t}', 0.0):.3f})"
+                    for t in active_tasks
+                )
+                print(
+                    f"[Round {round_idx} | Val] val_pass1={val_metrics['val_pass1_avg']:.4f} "
+                    f"({val_str}) best={is_best_round}",
+                    flush=True,
+                )
+                if is_best_round:
+                    adapter.save_pretrained(output_root / "checkpoints" / "best")
         if world_size > 1:
             import torch.distributed as dist
 

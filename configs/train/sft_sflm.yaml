@@ -1,6 +1,6 @@
 seed: 42
-run_name: sft_sflm_a800
-output_dir: runs/sft_sflm_a800
+run_name: sft_sflm_2task_a800
+output_dir: runs/sft_sflm_2task_a800
 
 model:
   family: sflm_mdlm
@@ -13,18 +13,21 @@ model:
 data:
   version: mixture_v1.1_sft
   data_dir: data/mixture_v1.1_sft
-  samples_per_task_per_epoch: 7000  # 28,000 balanced examples/epoch (4 tasks x 7,000)
+  tasks:
+    - countdown
+    - sudoku
+  samples_per_task_per_epoch: 8000  # 16,000 balanced examples/epoch (2 tasks x 8,000)
 
 training:
-  epochs: 16
-  per_device_batch_size: 64         # Saturates A800 80GB (~12 GB VRAM, ~2-3x faster)
-  gradient_accumulation_steps: 1    # Global batch size = 64
+  epochs: 36                        # 18,000 optimizer steps on 2 focused tasks (=36k 4-task equiv)
+  per_device_batch_size: 32         # 500 steps/epoch; eliminates 4x step underfitting
+  gradient_accumulation_steps: 1    # Global batch size = 32
   learning_rate: 5.0e-4
   min_lr_ratio: 0.05
   warmup_ratio: 0.05
   weight_decay: 0.01
   max_grad_norm: 1.0
-  max_seq_len: 384
+  max_seq_len: 288                  # Compact Sudoku (~207 tok) + 16 EOS pad fits 100% untruncated
   eos_pad_weight: 0.05
   max_eos_pad_tokens: 16
   distributed: none
@@ -32,13 +35,11 @@ training:
 
 validation:
   batch_size: 64
-  gen_samples_per_task: 32          # 128 held-out val prompts/epoch
-  denoising_steps: 64
+  gen_samples_per_task: 64          # 128 held-out val prompts/epoch (64 Countdown + 64 Sudoku)
+  denoising_steps: 96
   block_length: 32
-  max_new_tokens: 192
+  max_new_tokens: 128
   task_max_new_tokens:
-    gsm8k: 192
-    math500: 224
     countdown: 64
     sudoku: 128                     # Compact 9-line Sudoku: 117 prompt + 128 gen = 245 <= 256
   temperature: 0.0

@@ -1,0 +1,76 @@
+# Single-Task Flow-GRPO Config: Countdown (Independent LoRA on Shared SFT Base)
+# Protocol: Shared SFT checkpoint -> dedicated per-task LoRA (aligned with d1 / diffu-GRPO).
+# Anti-overfitting tuning:
+#   - Base LR 2.5e-5 with cosine decay to 0.1x across 8 rounds
+#   - KL penalty lambda_kl=0.10 to prevent late-round diversity collapse
+
+seed: 42
+run_name: flow_grpo_countdown_a800
+output_dir: runs/single_task/flow_grpo_countdown_a800
+
+model:
+  family: sflm_mdlm
+  name_or_path: runs/sft_sflm_2task_a800/checkpoints/best
+  tokenizer_name: HuggingFaceTB/SmolLM-135M
+  quantization: none
+  torch_dtype: bfloat16
+  mask_token_id: 49153
+  lora:
+    enabled: true
+    r: 32
+    alpha: 64
+    dropout: 0.05
+
+mixture:
+  version: mixture_v1.1_sft
+  data_dir: data/mixture_v1.1_sft
+  tasks:
+    - name: countdown
+      samples_per_round: 256
+      max_new_tokens: 64
+
+rollouts:
+  group_size: 8
+  rollout_prompt_batch_size: 8    # 64 parallel sequences on A800 80GB
+  denoising_steps: 96
+  block_length: 32
+  temperature: 0.7
+  remasking: low_confidence
+  use_tinygsm_format: false
+
+objective:
+  clip_eps: 0.15
+  clip_eps_high: 0.25
+  lambda_kl: 0.10
+  advantage_clip: 2.0
+  advantage_std_eps: 0.05
+  num_mask_samples: 4
+  min_mask_ratio: 0.15
+  max_mask_ratio: 0.95
+  time_weighting: uniform
+  kl_estimator: k3
+  skip_zero_std_groups: true
+
+training:
+  rounds: 8
+  epochs_per_round: 2
+  learning_rate: 2.5e-5
+  lr_schedule: cosine
+  min_lr_ratio: 0.1
+  warmup_rounds: 0
+  weight_decay: 0.01
+  per_device_batch_size: 1
+  global_batch_size: 16
+  gradient_accumulation_steps: 16
+  max_grad_norm: 1.0
+  distributed: none
+  num_devices: 1
+
+evaluation:
+  split: val
+  val_samples_per_task: 150
+  val_batch_size: 64
+  denoising_steps: 128
+  block_length: 32
+  temperature: 0.0
+  remasking: low_confidence
